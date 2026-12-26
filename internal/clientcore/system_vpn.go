@@ -1,0 +1,982 @@
+package clientcore
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "wiretire/api/v1"
+	"wiretire/internal/awg"
+	"wiretire/internal/model"
+	"wiretire/internal/socks5"
+	"wiretire/internal/sysvpn"
+)
+
+// systemAWGTunnel wraps an OS kernel TUN AmneziaWG tunnel (wt0) started unprivileged from an SCM_RIGHTS fd.
+type systemAWGTunnel struct {
+	tun        *awg.Tunnel
+	markedBind *awg.MarkedUDPBind
+	verifyDNS  string
+}
+
+func (s *systemAWGTunnel) Dialer() socks5.TunnelDialer { return nil }
+
+func (s *systemAWGTunnel) Verify(ctx context.Context, dnsServer, verifyURL string) (string, error) {
+	// Always verify real OS-routed DNS resolution over the system TUN first!
+	if dnsServer != "" {
+		domain := s.verifyDNS
+		if domain == "" {
+			domain = "echo.lab.test"
+		}
+		if err := probeDNSOverOS(ctx, dnsServer, domain); err != nil {
+			return "", fmt.Errorf("system TUN DNS verification (%s via %s): %w", domain, dnsServer, err)
+		}
+	}
+	if verifyURL != "" {
+		ip, err := verifyHTTPOverOS(ctx, verifyURL)
+		if err != nil {
+			return "", fmt.Errorf("system TUN HTTP verification (%s): %w", verifyURL, err)
+		}
+		return ip, nil
+	}
+	return "", nil
+}
+
+func (s *systemAWGTunnel) Close() error {
+	if s.tun != nil {
+		return s.tun.Close()
+	}
+	return nil
+}
+
+func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
+	if !strings.Contains(dnsServer, ":") {
+		dnsServer = net.JoinHostPort(dnsServer, "53")
+	}
+	var idBytes [2]byte
+	_, _ = rand.Read(idBytes[:])
+	txID := binary.BigEndian.Uint16(idBytes[:])
+
+	labels := strings.Split(strings.TrimSuffix(domain, "."), ".")
+	q := make([]byte, 12, 64)
+	binary.BigEndian.PutUint16(q[0:2], txID)
+	binary.BigEndian.PutUint16(q[2:4], 0x0100)
+	binary.BigEndian.PutUint16(q[4:6], 1)
+	for _, lbl := range labels {
+		q = append(q, byte(len(lbl)))
+		q = append(q, []byte(lbl)...)
+	}
+	q = append(q, 0x00, 0x00, 0x01, 0x00, 0x01)
+
+	d := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := d.DialContext(ctx, "udp4", dnsServer)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	if _, err := conn.Write(q); err != nil {
+		return err
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return err
+	}
+	if n < 12 || binary.BigEndian.Uint16(buf[0:2]) != txID {
+		return errors.New("invalid DNS probe reply")
+	}
+	return nil
+}
+
+func verifyHTTPOverOS(ctx context.Context, rawURL string) (string, error) {
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	cli := &http.Client{Transport: tr, Timeout: 4 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		return "", fmt.Errorf("verify URL returned HTTP %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var payload struct {
+		RemoteIP string `json:"remote_ip"`
+	}
+	if json.Unmarshal(body, &payload) == nil && payload.RemoteIP != "" {
+		return payload.RemoteIP, nil
+	}
+	return "", nil
+}
+
+// dialControlUnderlay returns a marked TCP connection through wiretire-syshelper when configured,
+// guaranteeing WireTire's own control-plane channel stays reachable even while system VPN kill-switch
+// blocks all unmarked direct traffic from ordinary apps (including to the entry IP!).
+func (c *Core) dialControlUnderlay(ctx context.Context, addr string) (net.Conn, error) {
+	if c.sysHelper != nil {
+		conn, iface, err := c.sysHelper.DialMarkedTCP(ctx, c.runID, c.helperGen(), addr)
+		if err == nil {
+			c.mu.Lock()
+			if iface != "" {
+				c.underlayIface = iface
+			}
+			c.mu.Unlock()
+			return conn, nil
+		}
+		// If kill-switch is active, NEVER fall back to unmarked direct socket!
+		c.mu.RLock()
+		ks := c.helperStatus.KillSwitchActive
+		c.mu.RUnlock()
+		if ks {
+			return nil, fmt.Errorf("marked control dial failed while kill-switch active: %w", err)
+		}
+	}
+	var d net.Dialer
+	d.Timeout = 4 * time.Second
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+func (c *Core) newMarkedUDPBindForEntry(entryEndpoint string) *awg.MarkedUDPBind {
+	if c.sysHelper == nil {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(entryEndpoint)
+	if err != nil {
+		host = entryEndpoint
+	}
+	return awg.NewMarkedUDPBind(func() (*net.UDPConn, error) {
+		ctx, cancel := context.WithTimeout(c.ctx, 4*time.Second)
+		defer cancel()
+		uc, iface, uerr := c.sysHelper.OpenMarkedUDP(ctx, c.runID, c.helperGen(), host, 0)
+		if uerr != nil {
+			return nil, uerr
+		}
+		if iface != "" {
+			c.mu.Lock()
+			c.underlayIface = iface
+			c.mu.Unlock()
+		}
+		return uc, nil
+	})
+}
+
+func (c *Core) helperGen() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.sysGen == 0 {
+		return 1
+	}
+	return c.sysGen
+}
+
+func (c *Core) updateHelperStatus(st sysvpn.HelperStatus) {
+	c.mu.Lock()
+	c.helperStatus = st
+	if st.UnderlayInterface != "" {
+		c.underlayIface = st.UnderlayInterface
+	}
+	c.mu.Unlock()
+	c.broadcastSnapshot()
+}
+
+// underlayWatchLoop monitors physical underlay interface changes (e.g. eth0 -> eth1) via the helper
+// and rebinds all active WireTire marked UDP sockets (system VPN + all independent SOCKS5) plus
+// resets the control-plane gRPC connection without altering any user route chain or revision.
+func (c *Core) underlayWatchLoop() {
+	defer c.wg.Done()
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	var lastIface string
+
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-t.C:
+			if c.sysHelper == nil {
+				continue
+			}
+			rCtx, rCancel := context.WithTimeout(c.ctx, 2*time.Second)
+			st, err := c.sysHelper.RefreshUnderlay(rCtx, c.runID, c.helperGen())
+			rCancel()
+			if err != nil {
+				continue
+			}
+
+			c.mu.Lock()
+			c.helperStatus = st
+			newIface := st.UnderlayInterface
+			prev := lastIface
+			if prev == "" {
+				prev = c.underlayIface
+			}
+			c.underlayIface = newIface
+			var binds []*awg.MarkedUDPBind
+			if newIface != "" && prev != "" && newIface != prev {
+				for _, sess := range c.sessions {
+					if sess.markedBind != nil {
+						binds = append(binds, sess.markedBind)
+					}
+				}
+			}
+			c.mu.Unlock()
+
+			if newIface != "" && prev != "" && newIface != prev {
+				c.logger.Info("underlay interface switched; rebinding WireTire transport sockets",
+					"from", prev, "to", newIface, "marked_binds", len(binds))
+				c.resetConn()
+				for _, mb := range binds {
+					if rerr := mb.Rebind(); rerr != nil {
+						c.logger.Warn("marked UDP rebind failed", "iface", newIface, "err", rerr)
+					}
+				}
+				c.broadcastSnapshot()
+			}
+			if newIface != "" {
+				lastIface = newIface
+			}
+		}
+	}
+}
+
+func (c *Core) maybeInjectDaemonCrash(stage string) {
+	if c.opts.CrashAfterStage != "" && c.opts.CrashAfterStage == stage {
+		c.logger.Warn("client daemon fault injection triggered exit", "stage", stage)
+		os.Exit(98)
+	}
+}
+
+func (c *Core) allowedEntriesForHelper(extraEndpoint string) []string {
+	c.mu.RLock()
+	entries := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
+	ctrlEP := c.endpoint
+	c.mu.RUnlock()
+
+	var raw []string
+	raw = append(raw, entries...)
+	if len(raw) == 0 && ctrlEP != "" {
+		raw = append(raw, ctrlEP)
+	}
+	if extraEndpoint != "" {
+		if len(entries) == 0 {
+			raw = append(raw, extraEndpoint)
+		}
+	}
+	validated, err := sysvpn.ValidateEntryIPs(raw)
+	if err != nil {
+		return nil
+	}
+	return validated
+}
+
+// preflightSystemReplace validates that a replacement system route is authorized and ready
+// BEFORE tearing down the currently active protected system VPN route (M09 §2.1).
+func (c *Core) preflightSystemReplace(ctx context.Context, routeID string, revNum uint64) (*pb.GetPreparedProfileResponse, awg.Key, error) {
+	privKey, err := loadOrCreateRouteAWGKey(c.opts.ConfigDir, routeID)
+	if err != nil {
+		return nil, awg.Key{}, err
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cc, err := c.getConn()
+	if err != nil {
+		return nil, awg.Key{}, err
+	}
+	profResp, err := pb.NewConnectionsServiceClient(cc).GetPreparedProfile(pCtx, &pb.GetPreparedProfileRequest{
+		RouteId:            routeID,
+		Revision:           revNum,
+		SessionSlot:        "route:" + routeID,
+		ClientPublicAwgKey: privKey.PublicKey().Base64(),
+	})
+	if err != nil {
+		return nil, awg.Key{}, err
+	}
+	c.mu.RLock()
+	allowed := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
+	c.mu.RUnlock()
+	if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowed) {
+		return nil, awg.Key{}, fmt.Errorf("entry endpoint %q is blocked by allowed_remote_entries %v", profResp.GetEntryEndpoint(), allowed)
+	}
+	return profResp, privKey, nil
+}
+
+// systemSessionSupervisor manages the full recoverable System VPN lifecycle:
+// 1. Arm nftables kill-switch FIRST (before any TUN/route/DNS mutation)
+// 2. Fetch prepared profile via marked control-plane socket
+// 3. Open kernel TUN via helper SCM_RIGHTS + start unprivileged amneziawg-go with MarkedUDPBind
+// 4. Apply policy routes (table 51820 + IPv6 unreachable)
+// 5. Apply isolated resolv.conf
+// 6. Verify real OS DNS + data transfer over wt0 BEFORE marking connected
+// 7. Watch lease expiry, Exit liveness, and underlay changes — keeping direct egress closed while desired==connected!
+func (c *Core) systemSessionSupervisor(
+	ctx context.Context,
+	routeID string,
+	gen uint64,
+	replaceMode bool,
+	prefetchedProf *pb.GetPreparedProfileResponse,
+	firstAttemptDone chan struct{},
+) {
+	var firstOnce sync.Once
+	signalFirst := func() { firstOnce.Do(func() { close(firstAttemptDone) }) }
+	defer signalFirst()
+
+	delay := c.opts.BaseRetryDelay
+	usedPrefetch := false
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		c.mu.RLock()
+		sess := c.sessions[routeID]
+		if sess == nil || sess.generation != gen || sess.manualDisconnect {
+			c.mu.RUnlock()
+			return
+		}
+		pinnedRev := sess.pinnedRevision
+		verifyURL := sess.verifyURL
+		verifyDNS := sess.verifyDNSName
+		allowedEntries := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
+		sysGen := c.sysGen
+		c.mu.RUnlock()
+
+		// Step 1: Arm kill-switch BEFORE changing TUN/routes/DNS (direct egress closed immediately!).
+		helperEntries := c.allowedEntriesForHelper("")
+		ksCtx, ksCancel := context.WithTimeout(ctx, 5*time.Second)
+		ksSt, ksErr := c.sysHelper.PrepareKillSwitch(ksCtx, sysvpn.HelperRequest{
+			RunID:          c.runID,
+			Generation:     sysGen,
+			Takeover:       true,
+			Replace:        replaceMode,
+			RouteID:        routeID,
+			AllowedEntries: helperEntries,
+			ControlPort:    7443,
+		})
+		ksCancel()
+		if ksErr != nil {
+			if strings.Contains(ksErr.Error(), "UNSUPPORTED_DNS_BACKEND") || strings.Contains(ksErr.Error(), "PERMISSION_DENIED") {
+				// Refusal before altering network: do NOT claim kill-switch is active and do NOT loop forever!
+				c.recordSystemFailure(routeID, gen, VPNError, model.ReasonHelperUnavailable, "unsupported_dns",
+					fmt.Sprintf("system VPN refused before altering network: %v", ksErr), false, true)
+				signalFirst()
+				return
+			}
+			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "helper_unavailable",
+				fmt.Sprintf("prepare kill-switch failed: %v", ksErr), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+		c.updateHelperStatus(ksSt)
+		c.maybeInjectDaemonCrash("killswitch")
+		if replaceMode {
+			c.maybeInjectDaemonCrash("replace")
+		}
+
+		// Step 2: Fetch prepared profile (using marked control-plane dialer!).
+		privKey, err := loadOrCreateRouteAWGKey(c.opts.ConfigDir, routeID)
+		if err != nil {
+			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonNone, "key_error", fmt.Sprintf("route AWG key: %v", err), true, true)
+			signalFirst()
+			return
+		}
+
+		var profResp *pb.GetPreparedProfileResponse
+		var profErr error
+		if prefetchedProf != nil && !usedPrefetch {
+			profResp = prefetchedProf
+			usedPrefetch = true
+		} else {
+			profCtx, profCancel := context.WithTimeout(ctx, 5*time.Second)
+			cc, dialErr := c.getConn()
+			if dialErr != nil {
+				profErr = dialErr
+			} else {
+				profResp, profErr = pb.NewConnectionsServiceClient(cc).GetPreparedProfile(profCtx, &pb.GetPreparedProfileRequest{
+					RouteId:            routeID,
+					Revision:           pinnedRev,
+					SessionSlot:        "route:" + routeID,
+					ClientPublicAwgKey: privKey.PublicKey().Base64(),
+				})
+			}
+			profCancel()
+		}
+
+		if profErr != nil {
+			if isTerminalAuthError(profErr) {
+				reason := model.ReasonGrantExpired
+				blockReason := "grant_expired"
+				st := VPNBlocked
+				if strings.Contains(profErr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(profErr) == codes.Unauthenticated {
+					reason = model.ReasonDeviceRevoked
+					blockReason = "device_revoked"
+					st = VPNAuthRequired
+				}
+				bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+				if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+					RunID: c.runID, Generation: sysGen, Takeover: true, BlockReason: blockReason,
+				}); berr == nil {
+					c.updateHelperStatus(bst)
+				}
+				bCancel()
+				c.recordSystemFailure(routeID, gen, st, reason, blockReason, profErr.Error(), true, true)
+				signalFirst()
+				return
+			}
+			c.recordSystemFailure(routeID, gen, VPNRetrying, classifyErrorReason(profErr), "connecting", profErr.Error(), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+
+		if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowedEntries) {
+			msg := fmt.Sprintf("entry endpoint %q is blocked by allowed_remote_entries %v", profResp.GetEntryEndpoint(), allowedEntries)
+			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonInvalidRouteGraph, "entry_blocked", msg, true, true)
+			signalFirst()
+			return
+		}
+
+		// Step 3: Open kernel TUN via helper SCM_RIGHTS and start unprivileged amneziawg-go with MarkedUDPBind.
+		tunCtx, tunCancel := context.WithTimeout(ctx, 5*time.Second)
+		tunFile, tunSt, tunErr := c.sysHelper.OpenTUN(tunCtx, sysvpn.HelperRequest{
+			RunID:      c.runID,
+			Generation: sysGen,
+			RouteID:    routeID,
+			TunnelCIDR: profResp.GetTunnelAddress(),
+			MTU:        awg.DefaultMTU,
+		})
+		tunCancel()
+		if tunErr != nil {
+			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
+				fmt.Sprintf("open system TUN failed: %v", tunErr), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+		c.updateHelperStatus(tunSt)
+
+		tunCfg, err := buildAWGConfigFromProfile(routeID, privKey, profResp)
+		if err != nil {
+			_ = tunFile.Close()
+			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonInvalidRouteGraph, "invalid_profile", err.Error(), true, true)
+			signalFirst()
+			return
+		}
+		markedBind := c.newMarkedUDPBindForEntry(profResp.GetEntryEndpoint())
+		tunCfg.CustomBind = markedBind
+
+		awgTun, err := awg.StartTUNFromFile(tunCfg, tunFile)
+		if err != nil {
+			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "awg_start_failed",
+				fmt.Sprintf("start system AWG TUN: %v", err), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+		c.maybeInjectDaemonCrash("tun")
+
+		sysHandle := &systemAWGTunnel{
+			tun:        awgTun,
+			markedBind: markedBind,
+			verifyDNS:  verifyDNS,
+		}
+
+		// Step 4: Apply policy routing (table 51820 + IPv6 unreachable).
+		rtCtx, rtCancel := context.WithTimeout(ctx, 5*time.Second)
+		rtSt, rtErr := c.sysHelper.ApplyRoutes(rtCtx, sysvpn.HelperRequest{
+			RunID:      c.runID,
+			Generation: sysGen,
+			RouteID:    routeID,
+		})
+		rtCancel()
+		if rtErr != nil {
+			_ = sysHandle.Close()
+			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "routes_failed",
+				fmt.Sprintf("apply policy routes: %v", rtErr), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+		c.updateHelperStatus(rtSt)
+		c.maybeInjectDaemonCrash("routes")
+
+		// Step 5: Apply isolated DNS (resolv.conf -> Exit DNS).
+		if profResp.GetDnsServer() != "" {
+			dnsCtx, dnsCancel := context.WithTimeout(ctx, 5*time.Second)
+			dnsSt, dnsErr := c.sysHelper.ApplyDNS(dnsCtx, sysvpn.HelperRequest{
+				RunID:      c.runID,
+				Generation: sysGen,
+				RouteID:    routeID,
+				DNSServer:  profResp.GetDnsServer(),
+			})
+			dnsCancel()
+			if dnsErr != nil {
+				_ = sysHandle.Close()
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "dns_failed",
+					fmt.Sprintf("apply DNS: %v", dnsErr), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
+			}
+			c.updateHelperStatus(dnsSt)
+			c.maybeInjectDaemonCrash("dns")
+		}
+
+		// Generation-fenced transition to verifying.
+		if !c.setSystemSessionVerifying(routeID, gen, profResp, sysHandle, markedBind, awgTun.InterfaceName()) {
+			_ = sysHandle.Close()
+			return
+		}
+
+		// Step 6: Verify BOTH real DNS and data transfer over wt0 BEFORE marking connected!
+		verCtx, verCancel := context.WithTimeout(ctx, 5*time.Second)
+		egressIP, verErr := sysHandle.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
+		verCancel()
+		if verErr != nil {
+			_ = sysHandle.Close()
+			c.clearSessionTunnel(routeID, gen, sysHandle)
+			blockReason := "exit_unreachable"
+			if replaceMode {
+				blockReason = "replace_failed"
+			}
+			bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+			if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+				RunID: c.runID, Generation: sysGen, Takeover: true, BlockReason: blockReason,
+			}); berr == nil {
+				c.updateHelperStatus(bst)
+			}
+			bCancel()
+			c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
+			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, blockReason,
+				fmt.Sprintf("system AWG verification failed: %v", verErr), true, false)
+			signalFirst()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+			continue
+		}
+
+		// Mark helper Active + promote session to VPNConnected!
+		actCtx, actCancel := context.WithTimeout(ctx, 3*time.Second)
+		if ast, aerr := c.sysHelper.Activate(actCtx, sysvpn.HelperRequest{
+			RunID: c.runID, Generation: sysGen, RouteID: routeID,
+		}); aerr == nil {
+			c.updateHelperStatus(ast)
+		}
+		actCancel()
+
+		if !c.promoteSessionConnected(routeID, gen, profResp, sysHandle, egressIP) {
+			_ = sysHandle.Close()
+			return
+		}
+		c.mu.Lock()
+		if sess := c.sessions[routeID]; sess != nil && sess.generation == gen {
+			sess.trafficBlocked = false
+			sess.blockReason = ""
+			sess.systemTUN = awgTun.InterfaceName()
+			sess.markedBind = markedBind
+			if sess.leaseIssuedAt.IsZero() {
+				sess.leaseIssuedAt = c.nowFn().UTC()
+			}
+		}
+		c.mu.Unlock()
+		c.broadcastSnapshot()
+
+		c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "connected", pb.UIReason_UI_REASON_UNSPECIFIED)
+		replaceMode = false
+		delay = c.opts.BaseRetryDelay
+		signalFirst()
+
+		// Step 7: Active health & lease watchdog loop.
+		outcome := c.watchActiveSystemTunnel(ctx, routeID, gen, sysHandle, privKey, profResp, verifyURL)
+		_ = sysHandle.Close()
+		c.clearSessionTunnel(routeID, gen, sysHandle)
+
+		switch outcome {
+		case systemWatchStop:
+			return
+		case systemWatchRetry:
+			bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+			if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+				RunID: c.runID, Generation: sysGen, Takeover: true, BlockReason: "exit_unreachable",
+			}); berr == nil {
+				c.updateHelperStatus(bst)
+			}
+			bCancel()
+			if !sleepWithJitter(ctx, delay) {
+				return
+			}
+			delay = min(delay*2, c.opts.MaxRetryDelay)
+		case systemWatchLeaseExpired:
+			// Keep kill-switch STRICTLY ARMED with wt0 closed!
+			// Wait for Control Plane to return; if authorized, re-establish same pinned path;
+			// if revoked, transition permanently to VPNAuthRequired (blocked until manual disconnect).
+			bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+			if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+				RunID: c.runID, Generation: sysGen, Takeover: true, BlockReason: "grant_expired",
+			}); berr == nil {
+				c.updateHelperStatus(bst)
+			}
+			bCancel()
+			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonGrantExpired, "grant_expired",
+				"access lease expired while control plane was unreachable; traffic blocked", true, false)
+
+			if !c.waitControlRecoveryAfterLeaseExpiry(ctx, routeID, gen, pinnedRev, privKey, sysGen) {
+				return
+			}
+			delay = c.opts.BaseRetryDelay
+		}
+	}
+}
+
+type systemWatchOutcome int
+
+const (
+	systemWatchStop systemWatchOutcome = iota
+	systemWatchRetry
+	systemWatchLeaseExpired
+)
+
+func (c *Core) watchActiveSystemTunnel(
+	ctx context.Context,
+	routeID string,
+	gen uint64,
+	tun TunnelHandle,
+	privKey awg.Key,
+	profResp *pb.GetPreparedProfileResponse,
+	verifyURL string,
+) systemWatchOutcome {
+	validUntil := time.Unix(0, profResp.GetValidUntilUnixNs()).UTC()
+	initialValidUntil := validUntil
+	leaseDuration := validUntil.Sub(c.nowFn().UTC())
+	if leaseDuration <= 0 {
+		leaseDuration = time.Hour
+	}
+
+	c.mu.Lock()
+	if sess := c.sessions[routeID]; sess != nil && sess.generation == gen {
+		if sess.leaseIssuedAt.IsZero() {
+			sess.leaseIssuedAt = c.nowFn().UTC()
+		}
+		sess.leaseValidUntil = validUntil
+	}
+	c.mu.Unlock()
+
+	checkInterval := min(c.opts.HealthCheckInterval, 1*time.Second)
+	if checkInterval < 300*time.Millisecond {
+		checkInterval = 300 * time.Millisecond
+	}
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+
+	lastVerifyAt := c.nowFn().UTC()
+	for {
+		select {
+		case <-ctx.Done():
+			return systemWatchStop
+		case <-ticker.C:
+			now := c.nowFn().UTC()
+
+			// Track completely elapsed original lease periods separately from renewal count!
+			if leaseDuration > 0 && !initialValidUntil.IsZero() {
+				elapsed := now.Sub(initialValidUntil.Add(-leaseDuration))
+				if elapsed > 0 {
+					completed := int(elapsed / leaseDuration)
+					c.mu.Lock()
+					if sess := c.sessions[routeID]; sess != nil && sess.generation == gen && completed > sess.leaseCompletedPeriods {
+						sess.leaseCompletedPeriods = completed
+					}
+					c.mu.Unlock()
+				}
+			}
+
+			// Enforce strict local lease deadline (NEVER extend without Control Plane!).
+			if !validUntil.IsZero() && !validUntil.After(now) {
+				return systemWatchLeaseExpired
+			}
+
+			// Proactive renewal when < 50% lease remains.
+			renewWindow := min(leaseDuration/2, 5*time.Minute)
+			if renewWindow < 2*time.Second {
+				renewWindow = 2 * time.Second
+			}
+			if !validUntil.IsZero() && validUntil.Sub(now) < renewWindow {
+				if cc, err := c.getConn(); err == nil {
+					rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+					renewed, rerr := pb.NewConnectionsServiceClient(cc).GetPreparedProfile(rCtx, &pb.GetPreparedProfileRequest{
+						RouteId:            routeID,
+						Revision:           profResp.GetRevision(),
+						SessionSlot:        "route:" + routeID,
+						ClientPublicAwgKey: privKey.PublicKey().Base64(),
+					})
+					rCancel()
+					if rerr == nil && renewed.GetValidUntilUnixNs() > 0 {
+						newVU := time.Unix(0, renewed.GetValidUntilUnixNs()).UTC()
+						if newVU.After(validUntil) {
+							validUntil = newVU
+							c.mu.Lock()
+							if sess := c.sessions[routeID]; sess != nil && sess.generation == gen {
+								sess.leaseValidUntil = validUntil
+								sess.leaseRenewalCount++
+								sess.observedAt = c.nowFn().UTC()
+							}
+							c.mu.Unlock()
+							c.broadcastSnapshot()
+						}
+					} else if rerr != nil && isTerminalAuthError(rerr) {
+						reason := model.ReasonGrantExpired
+						blockReason := "grant_expired"
+						st := VPNBlocked
+						if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
+							reason = model.ReasonDeviceRevoked
+							blockReason = "device_revoked"
+							st = VPNAuthRequired
+						}
+						bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+						if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+							RunID: c.runID, Generation: c.helperGen(), Takeover: true, BlockReason: blockReason,
+						}); berr == nil {
+							c.updateHelperStatus(bst)
+						}
+						bCancel()
+						c.recordSystemFailure(routeID, gen, st, reason, blockReason, rerr.Error(), true, true)
+						return systemWatchStop
+					}
+				}
+			}
+
+			// Periodic end-to-end tunnel health verification (DNS + optional HTTP).
+			if now.Sub(lastVerifyAt) >= c.opts.HealthCheckInterval {
+				lastVerifyAt = now
+				vCtx, vCancel := context.WithTimeout(ctx, 3*time.Second)
+				egressIP, verr := tun.Verify(vCtx, profResp.GetDnsServer(), verifyURL)
+				vCancel()
+				if verr != nil {
+					c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
+					c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "exit_unreachable",
+						fmt.Sprintf("system tunnel health check failed: %v", verr), true, false)
+					return systemWatchRetry
+				}
+				c.mu.Lock()
+				if sess := c.sessions[routeID]; sess != nil && sess.generation == gen && sess.vpnState == VPNConnected {
+					sess.observedAt = c.nowFn().UTC()
+					if sess.verifiedExit != nil {
+						sess.verifiedExit.VerifiedAt = sess.observedAt
+						if egressIP != "" {
+							sess.verifiedExit.EgressIP = egressIP
+						}
+					}
+				}
+				c.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (c *Core) waitControlRecoveryAfterLeaseExpiry(
+	ctx context.Context,
+	routeID string,
+	gen uint64,
+	pinnedRev uint64,
+	privKey awg.Key,
+	sysGen uint64,
+) bool {
+	t := time.NewTicker(1 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			c.mu.RLock()
+			sess := c.sessions[routeID]
+			alive := sess != nil && sess.generation == gen && !sess.manualDisconnect
+			c.mu.RUnlock()
+			if !alive {
+				return false
+			}
+			cc, err := c.getConn()
+			if err != nil {
+				continue
+			}
+			pCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			_, perr := pb.NewConnectionsServiceClient(cc).GetPreparedProfile(pCtx, &pb.GetPreparedProfileRequest{
+				RouteId:            routeID,
+				Revision:           pinnedRev,
+				SessionSlot:        "route:" + routeID,
+				ClientPublicAwgKey: privKey.PublicKey().Base64(),
+			})
+			pCancel()
+			if perr == nil {
+				// Control plane is back and device is authorized! Resume pinned path!
+				return true
+			}
+			if strings.Contains(perr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(perr) == codes.Unauthenticated {
+				bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+				if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+					RunID: c.runID, Generation: sysGen, Takeover: true, BlockReason: "device_revoked",
+				}); berr == nil {
+					c.updateHelperStatus(bst)
+				}
+				bCancel()
+				c.recordSystemFailure(routeID, gen, VPNAuthRequired, model.ReasonDeviceRevoked, "device_revoked",
+					perr.Error(), true, true)
+				return false
+			}
+		}
+	}
+}
+
+func (c *Core) setSystemSessionVerifying(
+	routeID string,
+	gen uint64,
+	prof *pb.GetPreparedProfileResponse,
+	tun TunnelHandle,
+	mb *awg.MarkedUDPBind,
+	tunName string,
+) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sess := c.sessions[routeID]
+	if sess == nil || sess.generation != gen || sess.manualDisconnect || c.closed {
+		return false
+	}
+	sess.tun = tun
+	sess.markedBind = mb
+	sess.systemTUN = tunName
+	sess.vpnState = VPNVerifying
+	sess.trafficBlocked = true
+	sess.blockReason = "connecting"
+	sess.pinnedRevision = prof.GetRevision()
+	sess.entryEndpoint = prof.GetEntryEndpoint()
+	sess.tunnelAddress = prof.GetTunnelAddress()
+	sess.dnsServer = prof.GetDnsServer()
+	sess.exitPubKey = prof.GetExitPublicAwgKey()
+	if prof.GetValidUntilUnixNs() > 0 {
+		sess.leaseValidUntil = time.Unix(0, prof.GetValidUntilUnixNs()).UTC()
+	}
+	sess.observedAt = c.nowFn().UTC()
+	go c.broadcastSnapshot()
+	return true
+}
+
+func (c *Core) recordSystemFailure(
+	routeID string,
+	gen uint64,
+	st VPNState,
+	reason model.UIReason,
+	blockReason string,
+	detail string,
+	trafficBlocked bool,
+	terminal bool,
+) {
+	c.mu.Lock()
+	sess := c.sessions[routeID]
+	if sess == nil || sess.generation != gen || sess.manualDisconnect {
+		c.mu.Unlock()
+		return
+	}
+	sess.vpnState = st
+	sess.lastErrReason = reason
+	sess.lastErr = detail
+	sess.trafficBlocked = trafficBlocked
+	sess.blockReason = blockReason
+	sess.observedAt = c.nowFn().UTC()
+	if !terminal {
+		sess.retryCount++
+	} else if sess.tun != nil {
+		_ = sess.tun.Close()
+		sess.tun = nil
+	}
+	c.mu.Unlock()
+	c.broadcastSnapshot()
+}
+
+func humanSummaryForSession(snap RouteSessionSnapshot, ctrlState ControlState) string {
+	if snap.Mode == ModeOff || snap.VPNState == VPNOff {
+		return "VPN выключен"
+	}
+	switch snap.VPNState {
+	case VPNConnecting, VPNVerifying:
+		if snap.Mode == ModeSystem || snap.TrafficBlocked {
+			return "подключаемся, прямой выход закрыт"
+		}
+		return "подключаемся"
+	case VPNConnected:
+		if ctrlState == ControlUnreachable || ctrlState == ControlDegraded {
+			return "туннель работает, управление недоступно"
+		}
+		return "туннель работает"
+	case VPNBlocked:
+		if snap.LastErrorReason == model.ReasonGrantExpired || snap.BlockReason == "grant_expired" {
+			return "срок допуска истёк, трафик заблокирован"
+		}
+		if snap.BlockReason == "replace_failed" {
+			return "замена не удалась, трафик заблокирован"
+		}
+		return "трафик заблокирован"
+	case VPNAuthRequired:
+		return "устройство отозвано, трафик заблокирован"
+	case VPNRetrying:
+		if snap.Mode == ModeSystem || snap.TrafficBlocked {
+			return "туннель недоступен, прямой выход закрыт (повтор)"
+		}
+		return "повтор подключения к выбранному пути"
+	case VPNError:
+		if snap.LastErrorReason == model.ReasonGrantExpired {
+			return "срок допуска истёк, трафик заблокирован"
+		}
+		if snap.TrafficBlocked {
+			return "ошибка туннеля, трафик заблокирован"
+		}
+		return "ошибка подключения"
+	default:
+		return string(snap.VPNState)
+	}
+}

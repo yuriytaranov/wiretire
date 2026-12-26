@@ -1,0 +1,32 @@
+# Build artifacts
+/bin/
+/dist/
+*.test
+*.out
+coverage.html
+
+# Android / Gradle / NDK generated files
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.idsig
+
+# OS & IDE files
+.DS_Store
+.idea/
+*.iml
+
+# Local runtime state / secrets (never commit keys, keystores, or lab state)
+*.key
+*.pem
+*.crt
+*.p12
+*.jks
+*.keystore
+.lab-tmp/
+.tools-gopath/

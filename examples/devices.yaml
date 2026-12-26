@@ -1,0 +1,40 @@
+# Локальные настройки клиентов для сети из network.yaml.
+# Значения проверки, а не готовый файл для импорта в приложение.
+fixture_version: 1
+devices:
+  - id: desktop-1
+    user_id: owner
+    platform: linux
+    control_entry: relay-a
+    allowed_remote_entries: [relay-a]
+    bindings:
+      - {route_id: daily,   pinned_revision: 1, mode: system, socks_port: 1080, autostart: true}
+      - {route_id: work,    pinned_revision: 2, mode: socks5, socks_port: 1081, autostart: true}
+      - {route_id: reserve, pinned_revision: 1, mode: socks5, socks_port: 1082, autostart: false}
+    # Для третьего одновременного соединения пользователь вручную запускает reserve.
+    expected_after_start:
+      system: "203.0.113.22"
+      socks_1081: "203.0.113.21"
+      socks_1082: inactive
+    expected_after_start_reserve:
+      socks_1082: "203.0.113.23"
+  - id: mobile-1
+    user_id: owner
+    platform: android
+    control_entry: relay-a
+    allowed_remote_entries: [relay-a]
+    selected_route: work
+    android_policy:
+      mode: include
+      # Условные ID двух тестовых приложений. Установить перед проверкой.
+      packages: [test.lab.browser, test.lab.messenger]
+    expected_inside: [test.lab.browser, test.lab.messenger]
+    expected_outside: [test.lab.control]
+  - id: guest-mobile
+    user_id: guest
+    platform: android
+    control_entry: relay-a
+    allowed_remote_entries: [relay-a]
+    selected_route: work
+    expected_visible_routes: [work]
+    denied_actions: [create_invite, remove_node, edit_shared_route]

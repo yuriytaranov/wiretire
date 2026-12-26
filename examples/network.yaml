@@ -1,0 +1,71 @@
+# WireTire. Тестовые данные для проверок. Это пример модели, не рабочий конфиг.
+# Зона .test и адреса TEST-NET используются только в изолированной лаборатории.
+# Все секреты и ключи генерируются отдельно при каждом запуске теста.
+fixture_version: 1
+network_id: lab-wiretire
+protocol: amneziawg
+nodes:
+  - {id: relay-a, name: Узел A, host: "192.0.2.11",    controller: true, enabled: true}
+  - {id: relay-b, name: Узел B, host: "192.0.2.12",    controller: true, enabled: true}
+  - {id: exit-a,  name: Узел C, host: "198.51.100.21", controller: true, enabled: true}
+  - {id: exit-b,  name: Узел D, host: "198.51.100.22", controller: true, enabled: true}
+  - {id: exit-c,  name: Узел E, host: "198.51.100.23", controller: true, enabled: true}
+users:
+  - {id: owner, role: owner}
+  - {id: guest, role: user}
+routes:
+  - id: work
+    name: Работа
+    active_revision: 2
+    granted_to: [owner, guest]
+    revisions:
+      - revision: 1
+        relays: [relay-a]
+        exit_id: exit-a
+        state: retired
+        links:
+          - {node: relay-a, listen_udp: 20000, next: exit-a, next_udp: 51820}
+      - revision: 2
+        relays: [relay-a, relay-b]
+        exit_id: exit-a
+        state: published
+        links:
+          - {node: relay-a, listen_udp: 20001, next: relay-b, next_udp: 30001}
+          - {node: relay-b, listen_udp: 30001, next: exit-a, next_udp: 51820}
+  - id: daily
+    name: Повседневный
+    active_revision: 1
+    granted_to: [owner]
+    revisions:
+      - revision: 1
+        relays: [relay-a]
+        exit_id: exit-b
+        state: published
+        links:
+          - {node: relay-a, listen_udp: 20002, next: exit-b, next_udp: 51820}
+  - id: reserve
+    name: Резервный
+    active_revision: 1
+    granted_to: [owner]
+    revisions:
+      - revision: 1
+        relays: [relay-a]
+        exit_id: exit-c
+        state: published
+        links:
+          - {node: relay-a, listen_udp: 20003, next: exit-c, next_udp: 51820}
+observations:
+  # Синтетический снимок после ручной замены пути. Не результаты измерений.
+  - {source: relay-a, destination: exit-a,  channel: control, result: available}
+  - {source: relay-a, destination: exit-a,  channel: udp, target_port: 51820, result: unreachable}
+  - {source: exit-a,  destination: relay-a, channel: udp, target_port: 31011, result: available}
+  - {source: relay-a, destination: relay-b, channel: udp, target_port: 30001, result: available}
+  - {source: relay-b, destination: exit-a,  channel: udp, target_port: 51820, result: available}
+test_services:
+  echo: echo.lab.test
+  dns_test: marker.lab.test
+  # Из внешнего тестового сегмента сервис различает Exit по источнику.
+  egress:
+    exit-a: "203.0.113.21"
+    exit-b: "203.0.113.22"
+    exit-c: "203.0.113.23"

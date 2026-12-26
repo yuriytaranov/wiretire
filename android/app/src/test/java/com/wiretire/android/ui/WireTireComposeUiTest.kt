@@ -1,0 +1,658 @@
+package com.wiretire.android.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.wiretire.android.bridge.CoreStateSnapshot
+import com.wiretire.android.bridge.DeviceItem
+import com.wiretire.android.bridge.InvitePreview
+import com.wiretire.android.bridge.NodeItem
+import com.wiretire.android.bridge.ObservationItem
+import com.wiretire.android.bridge.RouteCheckResult
+import com.wiretire.android.bridge.RouteItem
+import com.wiretire.android.bridge.RouteRevisionItem
+import com.wiretire.android.bridge.TunnelSnapshot
+import com.wiretire.android.policy.AppPolicyMode
+import com.wiretire.android.policy.DeviceAppPolicy
+import com.wiretire.android.policy.ImportedAppPolicy
+import com.wiretire.android.policy.InstalledAppEntry
+import com.wiretire.android.vpn.VpnRuntimeState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w412dp-h892dp-xxhdpi")
+class WireTireComposeUiTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private val sampleNodes = listOf(
+        NodeItem("relay-a", "Узел A", listOf("198.51.100.10:7443"), true, true, true, false, true, "", ""),
+        NodeItem("relay-b", "Узел B", listOf("198.51.100.15:7443"), true, true, true, false, true, "", ""),
+        NodeItem("exit-a", "Узел C", listOf("198.51.100.21:7443"), true, true, false, true, true, "10.199.0.1/16", "10.199.0.1"),
+        NodeItem("exit-b", "Узел D", listOf("198.51.100.22:7443"), true, true, true, true, true, "10.99.0.1/16", "10.99.0.1"),
+        NodeItem("exit-c", "Узел E", listOf("198.51.100.23:7443"), true, true, true, true, true, "10.99.0.1/16", "10.99.0.1"),
+        NodeItem("exit-d", "Узел F", listOf("198.51.100.24:7443"), true, true, true, true, true, "10.99.0.1/16", "10.99.0.1")
+    )
+
+    private val sampleRoutes = listOf(
+        RouteItem("work", "Работа", "owner", 1, 1, listOf(RouteRevisionItem(1, listOf("relay-a"), "exit-a", "active"))),
+        RouteItem("daily", "Повседневный", "owner", 1, 1, listOf(RouteRevisionItem(1, listOf("relay-a"), "exit-b", "active"))),
+        RouteItem("reserve", "Резервный", "owner", 1, 1, listOf(RouteRevisionItem(1, listOf("relay-a"), "exit-c", "active"))),
+        RouteItem("travel", "Для поездок", "owner", 1, 1, listOf(RouteRevisionItem(1, listOf("relay-a", "relay-b"), "exit-b", "active"))),
+        RouteItem("backup", "Запасной", "owner", 1, 1, listOf(RouteRevisionItem(1, listOf("relay-b"), "exit-d", "active")))
+    )
+
+    private val healthyObservations = listOf(
+        ObservationItem("relay-a", "exit-a", "udp", "", "available", "", 155.0, 12, false, ""),
+        ObservationItem("relay-a", "relay-b", "udp", "", "available", "", 48.0, 10, false, ""),
+        ObservationItem("relay-b", "exit-a", "udp", "", "available", "", 122.0, 11, false, ""),
+        ObservationItem("relay-a", "exit-b", "udp", "", "available", "", 52.0, 15, false, ""),
+        ObservationItem("relay-a", "exit-c", "udp", "", "available", "", 49.0, 14, false, ""),
+        ObservationItem("relay-b", "exit-d", "udp", "", "available", "", 44.0, 18, false, "")
+    )
+
+    private val sampleDevices = listOf(
+        DeviceItem("mobile-1", "owner", "active", "pk1", "2027-01-01T00:00:00Z"),
+        DeviceItem("desktop-1", "owner", "active", "pk2", "2027-01-01T00:00:00Z"),
+        DeviceItem("tablet-user", "guest", "active", "pk3", "2027-01-01T00:00:00Z")
+    )
+
+    private val sampleApps = listOf(
+        InstalledAppEntry("com.example.browser", "Браузер", null, installed = true),
+        InstalledAppEntry("com.example.maps", "Карты", null, installed = true),
+        InstalledAppEntry("com.example.chat", "Мессенджер", null, installed = true),
+        InstalledAppEntry("com.example.chat.work", "Мессенджер", null, installed = true), // duplicate label!
+        InstalledAppEntry("com.example.music", "Музыка", null, installed = true),
+        InstalledAppEntry("com.example.mail", "Почта", null, installed = true)
+    )
+
+    private fun ownerState(
+        activeTab: AppTab = AppTab.ROUTES,
+        ownerScreenOpen: Boolean = false,
+        controlState: String = "connected",
+        observations: List<ObservationItem> = healthyObservations,
+        routes: List<RouteItem> = sampleRoutes,
+        vpn: VpnRuntimeState = VpnRuntimeState(
+            active = true,
+            routeId = "work",
+            routeName = "Работа",
+            revision = 1,
+            exitId = "exit-a",
+            tunnelAddress = "10.199.0.10/32",
+            dnsServer = "10.199.0.1"
+        ),
+        draft: RouteDraft = RouteDraft.fromRoute(sampleRoutes.first()),
+        savedPolicy: DeviceAppPolicy = DeviceAppPolicy(AppPolicyMode.INCLUDE, setOf("com.example.browser", "com.example.chat")),
+        stagedPolicy: DeviceAppPolicy = DeviceAppPolicy(AppPolicyMode.INCLUDE, setOf("com.example.browser", "com.example.chat")),
+        pendingImport: ImportedAppPolicy? = null
+    ) = UiState(
+        activeTab = activeTab,
+        ownerScreenOpen = ownerScreenOpen,
+        core = CoreStateSnapshot(
+            enrolled = true,
+            networkId = "wt-demo",
+            userId = "owner",
+            role = "owner",
+            deviceId = "mobile-1",
+            endpoint = "198.51.100.10:7443",
+            controlState = controlState,
+            controlObservedAt = "2026-12-25T14:15:00Z",
+            configRevision = 12,
+            hasQuorum = true,
+            leaderId = "relay-a",
+            tunnel = TunnelSnapshot(
+                state = if (vpn.active) "connected" else "off",
+                routeId = vpn.routeId,
+                routeName = vpn.routeName,
+                pinnedRevision = vpn.revision,
+                tunnelAddress = vpn.tunnelAddress,
+                dnsServer = vpn.dnsServer,
+                exitId = vpn.exitId,
+                observedAt = "2026-12-25T14:15:00Z"
+            ),
+            nodes = sampleNodes,
+            routes = routes,
+            observations = observations,
+            devices = sampleDevices
+        ),
+        vpn = vpn,
+        dataStale = controlState == "unreachable",
+        lastSyncAt = "2026-12-25T14:15:00Z",
+        editorDraft = draft,
+        savedPolicy = savedPolicy,
+        stagedPolicy = stagedPolicy,
+        pendingImport = pendingImport,
+        installedApps = sampleApps,
+        keystoreBacked = true
+    )
+
+    private fun saveScreenshot(filename: String) {
+        composeRule.waitForIdle()
+        val outDir = resolveScreenshotDir()
+        outDir.mkdirs()
+        val roots = getWindowManagerViews()
+        if (roots.isEmpty()) return
+        val base = roots.first()
+        val width = base.width.coerceAtLeast(1)
+        val height = base.height.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.parseColor("#0D131C"))
+        for ((index, view) in roots.withIndex()) {
+            if (index > 0) {
+                // Dim backdrop behind modal bottom sheets / dialogs
+                canvas.drawColor(Color.argb(128, 0, 0, 0))
+            }
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            canvas.save()
+            canvas.translate(loc[0].toFloat(), loc[1].toFloat())
+            view.draw(canvas)
+            canvas.restore()
+        }
+        FileOutputStream(File(outDir, filename)).use { fos ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        bitmap.recycle()
+    }
+
+    private fun resolveScreenshotDir(): File {
+        val custom = System.getenv("WIRETIRE_SCREENSHOT_DIR")?.takeIf { it.isNotBlank() }
+        return if (custom != null) File(custom) else File("build/ui-screenshots")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun getWindowManagerViews(): List<View> {
+        return runCatching {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val getInstance = wmgClass.getDeclaredMethod("getInstance")
+            val instance = getInstance.invoke(null)
+            val mViewsField = wmgClass.getDeclaredField("mViews")
+            mViewsField.isAccessible = true
+            val list = mViewsField.get(instance) as? List<View> ?: emptyList()
+            list.filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
+        }.getOrDefault(emptyList())
+    }
+
+    @Test
+    fun mainRoutesScreen_cleanNormalStateAndInfoSheetAndTechData() {
+        var state by mutableStateOf(ownerState())
+        var connectCalls = 0
+        var deletedRouteId: String? = null
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onConnectRoute = { rid, _ ->
+                        connectCalls++
+                        // Simulate pending switch guard
+                        if (!state.isTunnelTransitioning) {
+                            state = state.copy(pendingConnectRouteId = rid)
+                        }
+                    },
+                    onDeleteRoute = { rid -> deletedRouteId = rid }
+                )
+            )
+        }
+
+        // Normal state: only route names, ⓘ, toggles — NO VPN card, NO IP/DNS, NO node chain in main screen!
+        composeRule.onAllNodesWithText("Маршруты").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("Работа").assertIsDisplayed()
+        composeRule.onNodeWithText("Повседневный").assertIsDisplayed()
+        composeRule.onNodeWithText("Запасной").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("10.199.0.10/32", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Узел A → Узел C", substring = true).fetchSemanticsNodes().size)
+
+        saveScreenshot("ui-01-routes.png")
+
+        // Tap ⓘ on Работа -> opens bottom sheet with real path & highlighted exit
+        composeRule.onNodeWithContentDescription("Сведения о маршруте Работа").performClick()
+        composeRule.onNodeWithText("Подключено").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел A").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел C").assertIsDisplayed()
+        composeRule.onNodeWithText("Проверить маршрут").assertIsDisplayed()
+        composeRule.onNodeWithText("Редактировать").assertIsDisplayed()
+        composeRule.onNodeWithText("Технические данные").assertIsDisplayed()
+
+        saveScreenshot("ui-02-route-info.png")
+
+        // Open Technical Data -> shows ID, Tunnel IP, DNS, Control state
+        composeRule.onNodeWithText("Технические данные").performClick()
+        composeRule.onNodeWithText("work").assertIsDisplayed()
+        composeRule.onNodeWithText("10.199.0.10/32").assertIsDisplayed()
+        composeRule.onNodeWithText("10.199.0.1").assertIsDisplayed()
+        composeRule.onNodeWithText("К маршруту").performClick()
+
+        // Delete route action inside ⓘ opens confirmation dialog and invokes onDeleteRoute
+        composeRule.onNodeWithText("Удалить маршрут").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Удалить маршрут?").assertIsDisplayed()
+        composeRule.onNodeWithText("Удалить").performClick()
+        assertEquals("work", deletedRouteId)
+
+        // Rapid double-tap on another route's switch does not trigger duplicate connect requests
+        composeRule.onNodeWithContentDescription("Маршрут Повседневный").performClick()
+        composeRule.onNodeWithContentDescription("Маршрут Резервный").performClick()
+        assertEquals(1, connectCalls)
+
+        // Switching from active "Работа" to "Повседневный" must show "Подключение…" ONLY on "Повседневный" (1 node, not 2!)
+        state = state.copy(
+            vpn = state.vpn.copy(active = true, routeId = "work", connecting = true, connectingRouteId = "daily"),
+            pendingConnectRouteId = "daily"
+        )
+        assertEquals(1, composeRule.onAllNodesWithText("Подключение…").fetchSemanticsNodes().size)
+
+        // When all routes are disconnected and user connects to "Резервный", even if old routeId lingered,
+        // "Подключение…" must appear ONLY on "Резервный" (1 node)
+        state = state.copy(
+            vpn = VpnRuntimeState(active = false, connecting = true, connectingRouteId = "reserve", routeId = "work"),
+            pendingConnectRouteId = "reserve"
+        )
+        assertEquals(1, composeRule.onAllNodesWithText("Подключение…").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h740dp-xxhdpi")
+    fun compactWidth360dp_longRouteNameAndLargeFont_noOverlap() {
+        val longRoutes = listOf(
+            RouteItem(
+                "long-corp",
+                "Очень длинное название корпоративного маршрута через внешний узел для проверки переноса",
+                "owner",
+                1,
+                1,
+                listOf(RouteRevisionItem(1, listOf("relay-a"), "exit-a", "active"))
+            ),
+            sampleRoutes[1]
+        )
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)
+            ) {
+                WireTireContent(
+                    state = ownerState(
+                        routes = longRoutes,
+                        vpn = VpnRuntimeState(active = true, routeId = "long-corp", routeName = longRoutes[0].name, revision = 1)
+                    ),
+                    actions = WireTireUiActions()
+                )
+            }
+        }
+        composeRule.onAllNodesWithText("Маршруты").onFirst().assertIsDisplayed()
+        val infoNode = composeRule.onNodeWithContentDescription("Сведения о маршруте ${longRoutes[0].name}").assertIsDisplayed()
+        val switchNode = composeRule.onNodeWithContentDescription("Маршрут ${longRoutes[0].name}").assertIsDisplayed()
+
+        // Verify >= 48x48dp touch targets and zero overlap even at 360dp + 1.35x fontScale!
+        val infoBounds = infoNode.getUnclippedBoundsInRoot()
+        val switchBounds = switchNode.getUnclippedBoundsInRoot()
+        assertTrue("info width >= 48dp", (infoBounds.right - infoBounds.left) >= 47.5.dp)
+        assertTrue("info height >= 48dp", (infoBounds.bottom - infoBounds.top) >= 47.5.dp)
+        assertTrue("switch width >= 48dp", (switchBounds.right - switchBounds.left) >= 47.5.dp)
+        assertTrue("switch height >= 48dp", (switchBounds.bottom - switchBounds.top) >= 47.5.dp)
+        assertTrue("info and switch must not overlap", infoBounds.right <= switchBounds.left)
+
+        saveScreenshot("ui-01b-routes-360dp-largefont.png")
+    }
+
+    @Test
+    fun editorInsertRelayBBeforeExitA_andApplyLaterFlow() {
+        var state by mutableStateOf(ownerState(activeTab = AppTab.EDITOR))
+        var appliedRevision = 0L
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onUpdateDraft = { transform -> state = state.copy(editorDraft = transform(state.editorDraft)) },
+                    onSaveDraft = {
+                        val updatedWork = sampleRoutes[0].copy(
+                            activeRevision = 2,
+                            latestRevision = 2,
+                            revisions = sampleRoutes[0].revisions + RouteRevisionItem(
+                                2,
+                                state.editorDraft.fullRelays,
+                                state.editorDraft.exitId!!,
+                                "active"
+                            )
+                        )
+                        state = state.copy(
+                            activeTab = AppTab.ROUTES,
+                            editorDraft = RouteDraft.empty(),
+                            core = state.core.copy(routes = listOf(updatedWork) + sampleRoutes.drop(1)),
+                            applyPromptRouteId = "work",
+                            applyPromptRevision = 2L
+                        )
+                    },
+                    onDismissApplyPrompt = {
+                        state = state.copy(applyPromptRouteId = null, applyPromptRevision = 0L)
+                    },
+                    onConnectRoute = { _, rev -> appliedRevision = rev }
+                )
+            )
+        }
+
+        // Before insert: Узел A -> (+ Добавить ноду) -> Узел C
+        composeRule.onAllNodesWithText("Редактор").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("Узел A").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел C").assertIsDisplayed()
+        composeRule.onNodeWithText("Добавить ноду").assertIsDisplayed()
+        saveScreenshot("ui-03-editor-before.png")
+
+        // Tap "+ Добавить ноду" and select "Узел B" -> inserts before Узел C without re-picking Exit!
+        composeRule.onNodeWithText("Добавить ноду").performClick()
+        composeRule.onNodeWithText("Узел B").performClick()
+
+        assertEquals(listOf("relay-a", "relay-b", "exit-a"), state.editorDraft.fullPath)
+        composeRule.onNodeWithText("Релей").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел B").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел C").assertIsDisplayed()
+        saveScreenshot("ui-04-editor-after-insert.png")
+
+        // Save -> active route prompt appears -> choose "Позже" -> active stays v1, "Применить изменения" available in ⓘ!
+        composeRule.onNodeWithText("Сохранить").performClick()
+        composeRule.onNodeWithText("Применить изменения к текущему подключению?").assertIsDisplayed()
+        composeRule.onNodeWithText("Позже").performClick()
+
+        assertEquals(1L, state.vpn.revision)
+        composeRule.onNodeWithText("Есть изменения").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Сведения о маршруте Работа").performClick()
+        composeRule.onNodeWithText("Применить изменения").assertIsDisplayed().performClick()
+        assertEquals(2L, appliedRevision)
+    }
+
+    @Test
+    fun editorSingleNode_transitionsCleanlyAcross1To2To3AndBackTo1() {
+        var state by mutableStateOf(
+            ownerState(
+                activeTab = AppTab.EDITOR,
+                draft = RouteDraft.empty().copy(title = "Прямой", titleAutoGenerated = false, exitId = "exit-b")
+            )
+        )
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onUpdateDraft = { transform -> state = state.copy(editorDraft = transform(state.editorDraft)) }
+                )
+            )
+        }
+
+        // 1 node: Вход / Выход -> Save is enabled immediately!
+        composeRule.onNodeWithText("Вход / Выход").assertIsDisplayed()
+        composeRule.onNodeWithText("Узел D").assertIsDisplayed()
+        composeRule.onNodeWithText("Сохранить").assertIsEnabled()
+        saveScreenshot("ui-03b-editor-single-node.png")
+
+        // Add node -> becomes 2 nodes (Вход: Узел A -> Выход: Узел D); manual title stays intact!
+        composeRule.onNodeWithText("Добавить ноду").performClick()
+        composeRule.onNodeWithText("Узел A").performClick()
+        assertEquals(listOf("relay-a", "exit-b"), state.editorDraft.fullPath)
+        assertEquals("Прямой", state.editorDraft.title)
+        composeRule.onNodeWithText("Вход").assertIsDisplayed()
+        composeRule.onNodeWithText("Выход").assertIsDisplayed()
+
+        // Clear title completely, then remove Entry -> auto title fills "Узел D"!
+        state = state.copy(editorDraft = RouteEditorLogic.updateManualTitle(state.editorDraft, ""))
+        composeRule.onNodeWithText("Узел A").performClick()
+        composeRule.onNodeWithText("Убрать из маршрута").performClick()
+        assertEquals(listOf("exit-b"), state.editorDraft.fullPath)
+        assertEquals("Узел D", state.editorDraft.title)
+        composeRule.onNodeWithText("Вход / Выход").assertIsDisplayed()
+        composeRule.onNodeWithText("Сохранить").assertIsEnabled()
+    }
+
+    @Test
+    fun appsScreen_emptyIncludeBlocked_duplicateLabelsShowPkg_andImportPreview() {
+        var state by mutableStateOf(ownerState(activeTab = AppTab.APPS))
+        var exportTriggered = false
+        var importTriggered = false
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onSetStagedMode = { mode ->
+                        state = state.copy(stagedPolicy = state.stagedPolicy.copy(mode = mode))
+                    },
+                    onToggleStagedPackage = { pkg ->
+                        val next = state.stagedPolicy.packages.toMutableSet()
+                        if (pkg in next) next.remove(pkg) else next.add(pkg)
+                        state = state.copy(stagedPolicy = state.stagedPolicy.copy(packages = next))
+                    },
+                    onExportAppPolicy = { exportTriggered = true },
+                    onImportAppPolicy = { importTriggered = true },
+                    onConfirmImportPolicy = { replace ->
+                        val imp = state.pendingImport!!
+                        state = state.copy(
+                            stagedPolicy = com.wiretire.android.policy.AppPolicyTransfer.applyImported(
+                                state.stagedPolicy,
+                                imp,
+                                replace
+                            ),
+                            pendingImport = null
+                        )
+                    },
+                    onDismissPendingImport = { state = state.copy(pendingImport = null) }
+                )
+            )
+        }
+
+        // Duplicate label "Мессенджер" shows package IDs automatically, unique "Браузер" does not
+        composeRule.onAllNodesWithText("Приложения").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("com.example.chat").assertIsDisplayed()
+        composeRule.onNodeWithText("com.example.chat.work").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("com.example.browser").fetchSemanticsNodes().size)
+        saveScreenshot("ui-05-apps.png")
+
+        // Keyboard search by package ID filters list and shows technical package ID on match
+        composeRule.onNodeWithContentDescription("Поиск приложений").performTextInput("browser")
+        composeRule.onNodeWithText("Браузер").assertIsDisplayed()
+        composeRule.onNodeWithText("com.example.browser").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Карты").fetchSemanticsNodes().size)
+        composeRule.onNodeWithContentDescription("Очистить поиск").performClick()
+        composeRule.onNodeWithText("Карты").assertIsDisplayed()
+
+        // Open ⋮ menu and verify Export & Import actions
+        composeRule.onNodeWithContentDescription("Меню списка приложений").performClick()
+        composeRule.onNodeWithText("Экспортировать список").performClick()
+        assertTrue(exportTriggered)
+
+        composeRule.onNodeWithContentDescription("Меню списка приложений").performClick()
+        composeRule.onNodeWithText("Импортировать список").performClick()
+        assertTrue(importTriggered)
+
+        // Show Import preview sheet and verify Merge/Replace
+        state = state.copy(
+            pendingImport = ImportedAppPolicy(
+                mode = AppPolicyMode.EXCLUDE,
+                packages = setOf("com.example.maps", "com.other.uninstalled")
+            )
+        )
+        composeRule.onNodeWithText("Импорт списка").assertIsDisplayed()
+        composeRule.onNodeWithText("Не установлено (будут сохранены)").assertIsDisplayed()
+        saveScreenshot("ui-05b-apps-import.png")
+        composeRule.onNodeWithText("Заменить").performClick()
+        assertEquals(AppPolicyMode.EXCLUDE, state.stagedPolicy.mode)
+        assertEquals(setOf("com.example.maps", "com.other.uninstalled"), state.stagedPolicy.packages)
+
+        // Empty INCLUDE mode MUST block Apply and explain reason!
+        state = state.copy(stagedPolicy = DeviceAppPolicy(AppPolicyMode.INCLUDE, emptySet()))
+        composeRule.onNodeWithText("Выберите хотя бы одно приложение.").assertIsDisplayed()
+        composeRule.onNodeWithText("Применить").assertIsNotEnabled()
+    }
+
+    @Test
+    fun ownerScreen_openedFromMenu_andHiddenForRegularUser() {
+        var state by mutableStateOf(ownerState())
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onOpenOwnerScreen = { state = state.copy(ownerScreenOpen = true) },
+                    onCloseOwnerScreen = { state = state.copy(ownerScreenOpen = false) }
+                )
+            )
+        }
+
+        // Owner opens Управление сетью via ⋮ menu
+        composeRule.onNodeWithContentDescription("Меню").performClick()
+        composeRule.onNodeWithText("Управление сетью").assertIsDisplayed().performClick()
+        assertTrue(state.ownerScreenOpen)
+
+        composeRule.onNodeWithText("Управление сетью").assertIsDisplayed()
+        composeRule.onNodeWithText("Сеть").assertIsDisplayed()
+        composeRule.onNodeWithText("Ноды").assertIsDisplayed()
+        composeRule.onNodeWithText("Доступ").assertIsDisplayed()
+        composeRule.onNodeWithText("Устройства").assertIsDisplayed()
+        composeRule.onNodeWithText("Приглашения").assertIsDisplayed()
+        composeRule.onNodeWithText("Дополнительно").assertIsDisplayed()
+        composeRule.onNodeWithText("Права доступа").assertIsDisplayed()
+        saveScreenshot("ui-06-owner-network.png")
+
+        // Back button returns to Маршруты
+        composeRule.onNodeWithContentDescription("К списку маршрутов").performClick()
+        assertFalse(state.ownerScreenOpen)
+        composeRule.onAllNodesWithText("Маршруты").onFirst().assertIsDisplayed()
+
+        // System Back gesture / hardware Back from Owner screen also closes Owner screen
+        state = state.copy(ownerScreenOpen = true)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        assertFalse(state.ownerScreenOpen)
+
+        // Regular user has NO "Редактор" tab and NO "Управление сетью" menu item
+        state = state.copy(
+            core = state.core.copy(role = "user", routes = emptyList()),
+            vpn = VpnRuntimeState()
+        )
+        assertEquals(0, composeRule.onAllNodesWithText("Редактор").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Вам пока не назначены маршруты").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Меню").performClick()
+        assertEquals(0, composeRule.onAllNodesWithText("Управление сетью").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun unhideableFailureStates_brokenHop_controlOffline_andRevoked() {
+        // 1. Broken hop while VPN is up
+        val brokenObs = healthyObservations.map {
+            if (it.source == "relay-a" && it.destination == "exit-a") it.copy(result = "unreachable")
+            else it
+        }
+        var state by mutableStateOf(ownerState(observations = brokenObs))
+
+        composeRule.setContent {
+            WireTireContent(state = state, actions = WireTireUiActions())
+        }
+
+        composeRule.onNodeWithText("Нет связи · Узел A → Узел C").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Маршрут Работа").assertIsEnabled()
+        saveScreenshot("ui-07-broken-hop.png")
+
+        // 2. Control unavailable while VPN is still working
+        state = ownerState(controlState = "unreachable")
+        composeRule.onNodeWithText("Управление недоступно. VPN работает.").assertIsDisplayed()
+        composeRule.onNodeWithText("Работа").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Маршрут Работа").assertIsEnabled()
+        saveScreenshot("ui-08-control-offline.png")
+
+        // 3. Confirmed revocation takes priority and hides tabs & admin
+        state = CoreSnapshotMerger.mergeCoreSnapshot(
+            state,
+            CoreStateSnapshot(enrolled = true, controlState = "revoked")
+        ).let { CoreSnapshotMerger.mergeVpnRuntime(it, VpnRuntimeState(active = false)) }
+
+        composeRule.onNodeWithText("Доступ к сети отозван").assertIsDisplayed()
+        composeRule.onNodeWithText("Ввести новое приглашение").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Редактор").fetchSemanticsNodes().size)
+        saveScreenshot("ui-09-revoked.png")
+    }
+
+    @Test
+    fun enrollmentFlow_hidesTokenAfterCheckAndRequiresFingerprintConfirmation() {
+        val secretToken = "wiretire-invite://very-long-secret-token-should-disappear"
+        var state by mutableStateOf(
+            UiState(
+                core = CoreStateSnapshot(enrolled = false)
+            )
+        )
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onPreviewInvite = {
+                        state = state.copy(
+                            invitePreview = InvitePreview(
+                                networkId = "wt-office",
+                                inviteId = "inv-1",
+                                kind = "device",
+                                targetUserId = "owner",
+                                endpoint = "198.51.100.10:7443",
+                                serverFingerprint = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99",
+                                expiresAt = "2026-12-25T15:00:00Z",
+                                expired = false
+                            )
+                        )
+                    },
+                    onClearInvitePreview = {
+                        state = state.copy(invitePreview = null)
+                    }
+                )
+            )
+        }
+
+        // Step 1: Invite input + Проверить
+        composeRule.onNodeWithText("Подключение устройства").assertIsDisplayed()
+        composeRule.onNodeWithText("wiretire-invite://…").performTextInput(secretToken)
+        composeRule.onNodeWithText("Проверить").performClick()
+
+        // Step 2: Token is hidden; full fingerprint shown; register disabled until checkbox ticked
+        assertEquals(0, composeRule.onAllNodesWithText(secretToken).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Сверка параметров сети").assertIsDisplayed()
+        composeRule.onNodeWithText("Зарегистрировать устройство").assertIsNotEnabled()
+        saveScreenshot("ui-10-enrollment-verify.png")
+
+        composeRule.onNodeWithText("Подтверждаю отпечаток сервера этой сети").performClick()
+        composeRule.onNodeWithText("Зарегистрировать устройство").assertIsEnabled()
+
+        // Replacing invite resets confirmation
+        composeRule.onNodeWithText("Заменить").performClick()
+        composeRule.onNodeWithText("Проверить").assertIsDisplayed()
+    }
+}

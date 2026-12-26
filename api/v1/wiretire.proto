@@ -1,0 +1,780 @@
+syntax = "proto3";
+
+package wiretire.v1;
+
+option go_package = "wiretire/api/v1;wiretirev1";
+
+// Protocol supported by WireTire v1. Only AmneziaWG is permitted.
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_AMNEZIAWG = 1;
+}
+
+enum UserRole {
+  USER_ROLE_UNSPECIFIED = 0;
+  USER_ROLE_OWNER = 1;
+  USER_ROLE_USER = 2;
+}
+
+enum DeviceState {
+  DEVICE_STATE_UNSPECIFIED = 0;
+  DEVICE_STATE_PENDING = 1;
+  DEVICE_STATE_ACTIVE = 2;
+  DEVICE_STATE_REVOKED = 3;
+}
+
+enum RouteRevisionState {
+  ROUTE_REVISION_STATE_UNSPECIFIED = 0;
+  ROUTE_REVISION_STATE_DRAFT = 1;
+  ROUTE_REVISION_STATE_SAVED = 2;
+  ROUTE_REVISION_STATE_PREPARING = 3;
+  ROUTE_REVISION_STATE_READY = 4;
+  ROUTE_REVISION_STATE_PUBLISHED = 5;
+  ROUTE_REVISION_STATE_RETIRED = 6;
+}
+
+enum ApplyResultCode {
+  APPLY_RESULT_CODE_UNSPECIFIED = 0;
+  APPLY_RESULT_CODE_PENDING = 1;
+  APPLY_RESULT_CODE_APPLIED = 2;
+  APPLY_RESULT_CODE_FAILED = 3;
+}
+
+enum ObservationResult {
+  OBSERVATION_RESULT_UNSPECIFIED = 0;
+  OBSERVATION_RESULT_UNKNOWN = 1;
+  OBSERVATION_RESULT_AVAILABLE = 2;
+  OBSERVATION_RESULT_DEGRADED = 3;
+  OBSERVATION_RESULT_UNREACHABLE = 4;
+  OBSERVATION_RESULT_DISABLED = 5;
+}
+
+enum ObservationChannel {
+  OBSERVATION_CHANNEL_UNSPECIFIED = 0;
+  OBSERVATION_CHANNEL_CONTROL = 1;
+  OBSERVATION_CHANNEL_UDP = 2;
+  OBSERVATION_CHANNEL_AWG = 3;
+}
+
+enum UIReason {
+  UI_REASON_UNSPECIFIED = 0;
+  UI_REASON_EDGE_TIMEOUT = 1;
+  UI_REASON_EXIT_UNREACHABLE = 2;
+  UI_REASON_STALE_OBSERVATION = 3;
+  UI_REASON_LOCAL_PORT_IN_USE = 4;
+  UI_REASON_ROUTE_NOT_READY = 5;
+  UI_REASON_GRANT_EXPIRED = 6;
+  UI_REASON_REVISION_CONFLICT = 7;
+  UI_REASON_DEVICE_REVOKED = 8;
+  UI_REASON_UNSUPPORTED_PROTOCOL = 9;
+  UI_REASON_INVALID_ROUTE_GRAPH = 10;
+  UI_REASON_QUORUM_UNAVAILABLE = 11;
+}
+
+message WriteHeader {
+  string network_id = 1;
+  string request_id = 2;
+  uint64 expected_revision = 3;
+}
+
+message WriteAck {
+  string request_id = 1;
+  uint64 committed_revision = 2;
+  bool deduplicated = 3;
+  ApplyResultCode apply_state = 4;
+  UIReason reason = 5;
+  string detail = 6;
+}
+
+message ReadMeta {
+  int64 as_of_unix_ns = 1;
+  string source_node_id = 2;
+  bool stale = 3;
+  uint64 config_revision = 4;
+}
+
+message NodeCapabilities {
+  bool relay = 1;
+  bool exit = 2;
+  bool controller = 3;
+}
+
+message Node {
+  string node_id = 1;
+  string label = 2;
+  repeated string endpoints = 3;
+  bool enabled = 4;
+  NodeCapabilities capabilities = 5;
+  string identity_ref = 6;
+  bool raft_voter = 7;
+  string raft_addr = 8;
+  string awg_public_key = 9;
+  uint32 awg_listen_port = 10;
+  string exit_dns_server = 11;
+  uint32 probe_udp_port = 12;
+  string exit_tunnel_cidr = 13;
+}
+
+message User {
+  string user_id = 1;
+  UserRole role = 2;
+  bool enabled = 3;
+}
+
+message Device {
+  string device_id = 1;
+  string user_id = 2;
+  string public_identity = 3;
+  int64 expires_at_unix_ns = 4;
+  DeviceState state = 5;
+}
+
+message Binding {
+  string route_id = 1;
+  uint64 revision = 2;
+  string node_id = 3;
+  uint32 listen_udp = 4;
+  string expected_upstream = 5;
+  string next_node_id = 6;
+  string next_endpoint = 7;
+}
+
+message RouteRevision {
+  string route_id = 1;
+  uint64 revision = 2;
+  repeated string relays = 3;
+  string exit_id = 4;
+  Protocol protocol = 5;
+  string awg_profile_ref = 6;
+  RouteRevisionState state = 7;
+  repeated Binding links = 8;
+}
+
+message Route {
+  string route_id = 1;
+  string name = 2;
+  string owner_id = 3;
+  uint64 active_revision = 4;
+  uint64 latest_revision = 5;
+  repeated RouteRevision revisions = 6;
+}
+
+message Grant {
+  string principal_id = 1;
+  string route_id = 2;
+  repeated string permissions = 3;
+  int64 expires_at_unix_ns = 4;
+}
+
+message ApplyStatus {
+  string route_id = 1;
+  uint64 revision = 2;
+  string node_id = 3;
+  ApplyResultCode result = 4;
+  UIReason reason = 5;
+  string detail = 6;
+  int64 applied_at_unix_ns = 7;
+}
+
+message LinkObservation {
+  string source = 1;
+  string destination = 2;
+  ObservationChannel channel = 3;
+  string target_endpoint = 4;
+  ObservationResult result = 5;
+  UIReason reason = 6;
+  int64 observed_at_unix_ns = 7;
+  int64 ttl_ns = 8;
+  double rtt_ms = 9;
+  uint64 sequence = 10;
+  string reporter_node_id = 11;
+  bool unidirectional_confirmed = 12;
+  string detail = 13;
+  uint64 epoch = 14;
+}
+
+message AWGProfile {
+  string profile_id = 1;
+  uint32 jc = 2;
+  uint32 jmin = 3;
+  uint32 jmax = 4;
+  uint32 s1 = 5;
+  uint32 s2 = 6;
+  uint32 s3 = 7;
+  uint32 s4 = 8;
+  uint32 h1 = 9;
+  uint32 h2 = 10;
+  uint32 h3 = 11;
+  uint32 h4 = 12;
+}
+
+// --- EnrollmentService ---
+message BootstrapOwnerRequest {
+  string network_id = 1;
+  string bootstrap_token = 2;
+  string owner_user_id = 3;
+  string device_id = 4;
+  bytes device_csr_pem = 5;
+  bytes trust_root_pem = 6;
+  bytes node_cert_pem = 7;
+  string node_id = 8;
+  bytes device_cert_pem = 9;
+}
+message BootstrapOwnerResponse {
+  string network_id = 1;
+  bytes device_cert_pem = 2;
+  uint64 config_revision = 3;
+}
+message CreateInviteRequest {
+  WriteHeader header = 1;
+  string target_user_id = 2;
+  string invite_kind = 3; // "device" | "node"
+  int64 ttl_ns = 4;
+  string token_hash_sha256 = 5;
+}
+message CreateInviteResponse {
+  WriteAck ack = 1;
+  string invite_id = 2;
+  int64 expires_at_unix_ns = 3;
+  string invite_token = 4;
+}
+message SubmitCSRRequest {
+  string network_id = 1;
+  string invite_id = 2;
+  string invite_token = 3;
+  string applicant_id = 4;
+  bytes csr_pem = 5;
+  string raft_addr = 6;
+  repeated string endpoints = 7;
+  string label = 8;
+}
+message SubmitCSRResponse {
+  string enrollment_id = 1;
+  string status = 2;
+}
+message PendingEnrollment {
+  string enrollment_id = 1;
+  string invite_id = 2;
+  string network_id = 3;
+  string invite_kind = 4;
+  string target_user_id = 5;
+  string applicant_id = 6;
+  bytes csr_pem = 7;
+  string public_key_fingerprint = 8;
+  string status = 9;
+  int64 submitted_at_unix_ns = 10;
+  int64 expires_at_unix_ns = 11;
+  string raft_addr = 12;
+  repeated string endpoints = 13;
+  string label = 14;
+}
+message ListPendingEnrollmentsRequest {}
+message ListPendingEnrollmentsResponse {
+  ReadMeta meta = 1;
+  repeated PendingEnrollment enrollments = 2;
+}
+message ApproveEnrollmentRequest {
+  WriteHeader header = 1;
+  string enrollment_id = 2;
+  string expected_fingerprint = 3;
+  bytes signed_cert_pem = 4;
+}
+message ApproveEnrollmentResponse {
+  WriteAck ack = 1;
+}
+message GetEnrollmentResultRequest {
+  string network_id = 1;
+  string enrollment_id = 2;
+  string applicant_public_key_fp = 3;
+}
+message GetEnrollmentResultResponse {
+  string status = 1;
+  bytes signed_cert_pem = 2;
+  bytes trust_root_pem = 3;
+}
+
+message RecoverOwnerRequest {
+  string network_id = 1;
+  string request_id = 2;
+  string owner_user_id = 3;
+  string new_device_id = 4;
+  bytes new_device_csr_pem = 5;
+  bytes new_device_cert_pem = 6;
+  int64 issued_at_unix_ns = 7;
+  int64 expires_at_unix_ns = 8;
+  repeated string revoke_device_ids = 9;
+  bytes ca_signature = 10;
+}
+message RecoverOwnerResponse {
+  WriteAck ack = 1;
+  string network_id = 2;
+  string owner_user_id = 3;
+  string new_device_id = 4;
+  repeated string revoked_device_ids = 5;
+}
+
+service EnrollmentService {
+  rpc BootstrapOwner(BootstrapOwnerRequest) returns (BootstrapOwnerResponse);
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+  rpc SubmitCSR(SubmitCSRRequest) returns (SubmitCSRResponse);
+  rpc ListPending(ListPendingEnrollmentsRequest) returns (ListPendingEnrollmentsResponse);
+  rpc Approve(ApproveEnrollmentRequest) returns (ApproveEnrollmentResponse);
+  rpc GetResult(GetEnrollmentResultRequest) returns (GetEnrollmentResultResponse);
+  rpc RecoverOwner(RecoverOwnerRequest) returns (RecoverOwnerResponse);
+}
+
+// --- UsersService ---
+message UpsertUserRequest {
+  WriteHeader header = 1;
+  User user = 2;
+}
+message UpsertUserResponse {
+  WriteAck ack = 1;
+}
+message ListUsersRequest {}
+message ListUsersResponse {
+  ReadMeta meta = 1;
+  repeated User users = 2;
+}
+
+service UsersService {
+  rpc UpsertUser(UpsertUserRequest) returns (UpsertUserResponse);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+}
+
+// --- DevicesService ---
+message ListDevicesRequest {
+  string user_id = 1;
+}
+message ListDevicesResponse {
+  ReadMeta meta = 1;
+  repeated Device devices = 2;
+}
+message RevokeDeviceRequest {
+  WriteHeader header = 1;
+  string device_id = 2;
+  string reason = 3;
+}
+message RevokeDeviceResponse {
+  WriteAck ack = 1;
+}
+message RenewIdentityRequest {
+  WriteHeader header = 1;
+  string device_id = 2;
+  bytes csr_pem = 3;
+  bytes signed_cert_pem = 4;
+}
+message RenewIdentityResponse {
+  WriteAck ack = 1;
+  bytes signed_cert_pem = 2;
+}
+message ReauthorizeDeviceRequest {
+  WriteHeader header = 1;
+  string device_id = 2;
+  bytes csr_pem = 3;
+  bytes signed_cert_pem = 4;
+}
+message ReauthorizeDeviceResponse {
+  WriteAck ack = 1;
+  bytes signed_cert_pem = 2;
+}
+
+service DevicesService {
+  rpc ListOwn(ListDevicesRequest) returns (ListDevicesResponse);
+  rpc ListByUser(ListDevicesRequest) returns (ListDevicesResponse);
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
+  rpc RenewIdentity(RenewIdentityRequest) returns (RenewIdentityResponse);
+  rpc ReauthorizeDevice(ReauthorizeDeviceRequest) returns (ReauthorizeDeviceResponse);
+}
+
+// --- NodesService ---
+message ListNodesRequest {}
+message ListNodesResponse {
+  ReadMeta meta = 1;
+  repeated Node nodes = 2;
+}
+message GetNodeRequest {
+  string node_id = 1;
+}
+message GetNodeResponse {
+  ReadMeta meta = 1;
+  Node node = 2;
+}
+message SetNodeEnabledRequest {
+  WriteHeader header = 1;
+  string node_id = 2;
+  bool enabled = 3;
+}
+message SetNodeEnabledResponse {
+  WriteAck ack = 1;
+  repeated string impacted_route_ids = 2;
+}
+message JoinNodeRequest {
+  WriteHeader header = 1;
+  Node node = 2;
+}
+message JoinNodeResponse {
+  WriteAck ack = 1;
+}
+message RemoveNodeRequest {
+  WriteHeader header = 1;
+  string node_id = 2;
+  bool confirm_quorum_impact = 3;
+}
+message RemoveNodeResponse {
+  WriteAck ack = 1;
+  repeated string impacted_route_ids = 2;
+}
+
+service NodesService {
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
+  rpc GetNode(GetNodeRequest) returns (GetNodeResponse);
+  rpc SetEnabled(SetNodeEnabledRequest) returns (SetNodeEnabledResponse);
+  rpc Join(JoinNodeRequest) returns (JoinNodeResponse);
+  rpc Remove(RemoveNodeRequest) returns (RemoveNodeResponse);
+}
+
+// --- RoutesService ---
+message ListRoutesRequest {}
+message ListRoutesResponse {
+  ReadMeta meta = 1;
+  repeated Route routes = 2;
+}
+message GetRevisionRequest {
+  string route_id = 1;
+  uint64 revision = 2;
+}
+message GetRevisionResponse {
+  ReadMeta meta = 1;
+  RouteRevision revision = 2;
+  repeated ApplyStatus apply_statuses = 3;
+}
+message ValidateRouteRequest {
+  RouteRevision draft = 1;
+  bool allow_direct = 2;
+}
+message ValidateRouteResponse {
+  bool valid = 1;
+  UIReason reason = 2;
+  string detail = 3;
+}
+message SaveRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+  string name = 3;
+  RouteRevision revision = 4;
+  bool allow_direct = 5;
+}
+message SaveRouteResponse {
+  WriteAck ack = 1;
+  uint64 saved_revision = 2;
+}
+message PrepareRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+  uint64 revision = 3;
+}
+message PrepareRouteResponse {
+  WriteAck ack = 1;
+  repeated ApplyStatus statuses = 2;
+}
+message PublishRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+  uint64 revision = 3;
+}
+message PublishRouteResponse {
+  WriteAck ack = 1;
+}
+message GrantRouteRequest {
+  WriteHeader header = 1;
+  Grant grant = 2;
+}
+message GrantRouteResponse {
+  WriteAck ack = 1;
+}
+message RetireRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+  uint64 revision = 3;
+}
+message RetireRouteResponse {
+  WriteAck ack = 1;
+}
+message RenameRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+  string new_name = 3;
+}
+message RenameRouteResponse {
+  WriteAck ack = 1;
+}
+message DeleteRouteRequest {
+  WriteHeader header = 1;
+  string route_id = 2;
+}
+message DeleteRouteResponse {
+  WriteAck ack = 1;
+}
+
+service RoutesService {
+  rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);
+  rpc GetRevision(GetRevisionRequest) returns (GetRevisionResponse);
+  rpc Validate(ValidateRouteRequest) returns (ValidateRouteResponse);
+  rpc Save(SaveRouteRequest) returns (SaveRouteResponse);
+  rpc Rename(RenameRouteRequest) returns (RenameRouteResponse);
+  rpc Delete(DeleteRouteRequest) returns (DeleteRouteResponse);
+  rpc Prepare(PrepareRouteRequest) returns (PrepareRouteResponse);
+  rpc Publish(PublishRouteRequest) returns (PublishRouteResponse);
+  rpc Grant(GrantRouteRequest) returns (GrantRouteResponse);
+  rpc Retire(RetireRouteRequest) returns (RetireRouteResponse);
+}
+
+// --- ConnectionsService ---
+message GetPreparedProfileRequest {
+  string route_id = 1;
+  uint64 revision = 2;
+  string session_slot = 3;
+  string client_public_awg_key = 4;
+}
+message GetPreparedProfileResponse {
+  ReadMeta meta = 1;
+  string route_id = 2;
+  uint64 revision = 3;
+  string entry_endpoint = 4;
+  string exit_public_awg_key = 5;
+  string tunnel_address = 6;
+  string dns_server = 7;
+  AWGProfile awg_profile = 8;
+  int64 valid_until_unix_ns = 9;
+}
+message ReportConnectionStatusRequest {
+  string route_id = 1;
+  uint64 revision = 2;
+  string state = 3;
+  UIReason reason = 4;
+  int64 observed_at_unix_ns = 5;
+}
+message ReportConnectionStatusResponse {}
+
+service ConnectionsService {
+  rpc GetPreparedProfile(GetPreparedProfileRequest) returns (GetPreparedProfileResponse);
+  rpc ReportStatus(ReportConnectionStatusRequest) returns (ReportConnectionStatusResponse);
+}
+
+// --- TopologyService ---
+message GetGraphRequest {
+  string from_node_id = 1;
+}
+message GetGraphResponse {
+  ReadMeta meta = 1;
+  repeated Node nodes = 2;
+  repeated LinkObservation observations = 3;
+}
+message CheckEdgeRequest {
+  string source_node_id = 1;
+  string destination_node_id = 2;
+  ObservationChannel channel = 3;
+  uint32 target_port = 4;
+  string route_id = 5;
+  uint64 revision = 6;
+}
+message CheckEdgeResponse {
+  LinkObservation observation = 1;
+}
+message WatchChangesRequest {
+  uint64 since_revision = 1;
+  uint64 observation_cursor = 2;
+}
+message WatchChangesEvent {
+  ReadMeta meta = 1;
+  bool full_snapshot = 2;
+  repeated Route routes = 3;
+  repeated Node nodes = 4;
+  repeated LinkObservation observations = 5;
+  uint64 next_observation_cursor = 6;
+}
+
+service TopologyService {
+  rpc GetGraph(GetGraphRequest) returns (GetGraphResponse);
+  rpc CheckEdge(CheckEdgeRequest) returns (CheckEdgeResponse);
+  rpc WatchChanges(WatchChangesRequest) returns (stream WatchChangesEvent);
+}
+
+// --- ClusterInternalService ---
+message ApplyReportRequest {
+  ApplyStatus status = 1;
+}
+message ApplyReportResponse {
+  bool accepted = 1;
+}
+message PublishObservationRequest {
+  LinkObservation observation = 1;
+}
+message PublishObservationResponse {}
+
+message LeaderChannelFrame {
+  bytes data = 1;
+  // Forbidden field: clients cannot choose arbitrary proxy destinations; non-empty values are rejected.
+  string forbidden_target_override = 2;
+}
+
+message JoinRaftRequest {
+  string node_id = 1;
+  string raft_addr = 2;
+  repeated string endpoints = 3;
+  string label = 4;
+  string awg_public_key = 5;
+  uint32 awg_listen_port = 6;
+  string exit_dns_server = 7;
+  uint32 probe_udp_port = 8;
+  string exit_tunnel_cidr = 9;
+}
+message JoinRaftResponse {
+  bool accepted = 1;
+  bool raft_voter = 2;
+  string leader_id = 3;
+  uint64 config_revision = 4;
+  string state = 5;
+}
+
+message RaftPeerInfo {
+  string node_id = 1;
+  string raft_addr = 2;
+  bool voter = 3;
+}
+
+message ClusterStatusRequest {}
+message ClusterStatusResponse {
+  string node_id = 1;
+  string raft_state = 2;
+  string leader_id = 3;
+  string leader_endpoint = 4;
+  bool has_quorum = 5;
+  uint64 commit_index = 6;
+  uint64 applied_index = 7;
+  uint64 config_revision = 8;
+  repeated RaftPeerInfo voters = 9;
+  repeated RaftPeerInfo non_voters = 10;
+  string network_id = 11;
+  string generation_id = 12;
+  bool recovery_lockdown = 13;
+  uint64 restored_from_revision = 14;
+  string restored_from_generation = 15;
+}
+
+message ExportSnapshotRequest {}
+message ExportSnapshotResponse {
+  ReadMeta meta = 1;
+  string network_id = 2;
+  string generation_id = 3;
+  uint32 schema_version = 4;
+  uint64 config_revision = 5;
+  int64 exported_at_unix_ns = 6;
+  bytes state_snapshot_json = 7;
+  string bundle_sha256 = 8;
+}
+
+message SetRecoveryLockdownRequest {
+  WriteHeader header = 1;
+  bool lockdown = 2;
+}
+message SetRecoveryLockdownResponse {
+  WriteAck ack = 1;
+  bool recovery_lockdown = 2;
+}
+
+message RotateNodeIdentityRequest {
+  WriteHeader header = 1;
+  string node_id = 2;
+  bytes csr_pem = 3;
+  bytes signed_cert_pem = 4;
+}
+message RotateNodeIdentityResponse {
+  WriteAck ack = 1;
+}
+
+message PrepareHopRequest {
+  string route_id = 1;
+  uint64 revision = 2;
+  string role = 3; // "exit" | "relay"
+  Binding binding = 4;
+}
+message PrepareHopResponse {
+  ApplyStatus status = 1;
+}
+
+message SyncPeerRequest {
+  string device_id = 1;
+  string session_slot = 2;
+  string public_awg_key = 3;
+  string tunnel_address = 4;
+  int64 valid_until_unix_ns = 5;
+  bool remove = 6;
+}
+message SyncPeerResponse {
+  bool applied = 1;
+  string detail = 2;
+}
+
+message RegisterUDPProbeRequest {
+  string nonce_hex = 1;
+  string source_node_id = 2;
+  uint32 target_port = 3;
+  int64 ttl_ns = 4;
+}
+message RegisterUDPProbeResponse {
+  bool accepted = 1;
+  uint32 effective_port = 2;
+  bool node_enabled = 3;
+}
+
+message CheckUDPProbeRequest {
+  string nonce_hex = 1;
+}
+message CheckUDPProbeResponse {
+  bool received = 1;
+  int64 received_at_unix_ns = 2;
+  string observed_source_addr = 3;
+}
+
+message ProbeFromNodeRequest {
+  string destination_node_id = 1;
+  ObservationChannel channel = 2;
+  uint32 target_port = 3;
+  string route_id = 4;
+  uint64 revision = 5;
+}
+message ProbeFromNodeResponse {
+  LinkObservation observation = 1;
+}
+
+message SyncNodeConfigRequest {
+  string node_id = 1;
+  string awg_public_key = 2;
+  uint32 awg_listen_port = 3;
+  string exit_tunnel_cidr = 4;
+  string exit_dns_server = 5;
+  uint32 probe_udp_port = 6;
+}
+message SyncNodeConfigResponse {
+  bool updated = 1;
+  uint64 config_revision = 2;
+}
+
+service ClusterInternalService {
+  rpc ApplyReport(ApplyReportRequest) returns (ApplyReportResponse);
+  rpc PublishObservation(PublishObservationRequest) returns (PublishObservationResponse);
+  rpc LeaderChannel(stream LeaderChannelFrame) returns (stream LeaderChannelFrame);
+  rpc JoinRaft(JoinRaftRequest) returns (JoinRaftResponse);
+  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
+  rpc PrepareHop(PrepareHopRequest) returns (PrepareHopResponse);
+  rpc SyncPeer(SyncPeerRequest) returns (SyncPeerResponse);
+  rpc RegisterUDPProbe(RegisterUDPProbeRequest) returns (RegisterUDPProbeResponse);
+  rpc CheckUDPProbe(CheckUDPProbeRequest) returns (CheckUDPProbeResponse);
+  rpc ProbeFromNode(ProbeFromNodeRequest) returns (ProbeFromNodeResponse);
+  rpc ExportSnapshot(ExportSnapshotRequest) returns (ExportSnapshotResponse);
+  rpc SetRecoveryLockdown(SetRecoveryLockdownRequest) returns (SetRecoveryLockdownResponse);
+  rpc RotateNodeIdentity(RotateNodeIdentityRequest) returns (RotateNodeIdentityResponse);
+  rpc SyncNodeConfig(SyncNodeConfigRequest) returns (SyncNodeConfigResponse);
+}
