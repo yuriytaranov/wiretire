@@ -12,46 +12,53 @@ enum WireTireTrayIconState: Equatable {
 }
 
 enum WireTireGraphics {
-    /// Builds the macOS Menu Bar NSStatusItem icon:
-    /// - `.standard`: 18x18 monochrome template `NSImage` (`isTemplate = true`) of the WireTire multi-hop `W` + entry/exit dots.
-    /// - `.systemVPNActive`: 24x16 rounded mint-emerald capsule (`isTemplate = false`) with dark `#08131C` `W` glyph inside,
-    ///   matching macOS's native active system status indicators in the menu bar.
-    /// - `.systemVPNTransitioning`: 24x16 rounded amber capsule (`isTemplate = false`) while OS-wide VPN is connecting/retrying.
+    /// Builds a 100% Apple-HIG-compliant monochrome template (`isTemplate = true`) macOS Menu Bar icon:
+    /// - `.standard` (Inactive): translucent muted gray (`alpha = 0.42`) rounded capsule outline + multi-hop `W` route inside.
+    /// - `.systemVPNTransitioning` (Connecting / Retrying): dashed capsule outline (`0.58`) + `W` route (`0.84`).
+    /// - `.systemVPNActive` (Connected): full-opacity (`alpha = 1.0`, crisp pure white on dark menu bar / black on light menu bar)
+    ///   solid monochrome rounded capsule badge with knocked-out transparent `W` route + entry/exit nodes (matching Apple's native `[VPN]` menu bar badge).
     static func makeMenuBarIcon(state: WireTireTrayIconState) -> NSImage {
-        switch state {
-        case .standard:
-            let size = NSSize(width: 18, height: 18)
-            let img = NSImage(size: size, flipped: true) { _ in
-                drawWGlyph(in: NSRect(x: 0, y: 0, width: 18, height: 18), color: .black)
-                return true
-            }
-            img.isTemplate = true
-            return img
+        let size = NSSize(width: 22, height: 18)
+        let img = NSImage(size: size, flipped: true) { _ in
+            let pillRect = NSRect(x: 1.0, y: 2.0, width: 20.0, height: 14.0)
+            let glyphRect = NSRect(x: 3.6, y: 2.4, width: 14.8, height: 13.4)
 
-        case .systemVPNActive, .systemVPNTransitioning:
-            let size = NSSize(width: 25, height: 18)
-            let img = NSImage(size: size, flipped: true) { _ in
-                let pillRect = NSRect(x: 0.5, y: 1.5, width: 24.0, height: 15.0)
-                let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 5.0, yRadius: 5.0)
+            switch state {
+            case .standard:
+                let outline = NSBezierPath(roundedRect: pillRect.insetBy(dx: 0.65, dy: 0.65), xRadius: 4.1, yRadius: 4.1)
+                outline.lineWidth = 1.3
+                NSColor.black.withAlphaComponent(0.42).setStroke()
+                outline.stroke()
+                drawWGlyph(in: glyphRect, color: NSColor.black.withAlphaComponent(0.44), strokeScale: 2.15)
 
-                if state == .systemVPNActive {
-                    // Rich WireTire mint-emerald fill with crisp contrast on both Light and Dark macOS menu bars
-                    NSColor(calibratedRed: 0x35 / 255.0, green: 0xD8 / 255.0, blue: 0xA6 / 255.0, alpha: 1.0).setFill()
-                } else {
-                    NSColor(calibratedRed: 0xF5 / 255.0, green: 0xB9 / 255.0, blue: 0x55 / 255.0, alpha: 1.0).setFill()
-                }
+            case .systemVPNTransitioning:
+                let outline = NSBezierPath(roundedRect: pillRect.insetBy(dx: 0.65, dy: 0.65), xRadius: 4.1, yRadius: 4.1)
+                outline.lineWidth = 1.35
+                let dashPattern: [CGFloat] = [2.4, 1.8]
+                outline.setLineDash(dashPattern, count: dashPattern.count, phase: 0)
+                NSColor.black.withAlphaComponent(0.62).setStroke()
+                outline.stroke()
+                drawWGlyph(in: glyphRect, color: NSColor.black.withAlphaComponent(0.84), strokeScale: 2.2)
+
+            case .systemVPNActive:
+                let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 4.5, yRadius: 4.5)
+                NSColor.black.withAlphaComponent(1.0).setFill()
                 pillPath.fill()
 
-                let glyphColor = NSColor(calibratedRed: 0x07 / 255.0, green: 0x13 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
-                drawWGlyph(in: NSRect(x: 5.0, y: 1.5, width: 15.0, height: 15.0), color: glyphColor)
-                return true
+                if let cg = NSGraphicsContext.current?.cgContext {
+                    cg.saveGState()
+                    cg.setBlendMode(.clear)
+                    drawWGlyph(in: glyphRect, color: .black, strokeScale: 2.35)
+                    cg.restoreGState()
+                }
             }
-            img.isTemplate = false
-            return img
+            return true
         }
+        img.isTemplate = true
+        return img
     }
 
-    private static func drawWGlyph(in box: NSRect, color: NSColor) {
+    private static func drawWGlyph(in box: NSRect, color: NSColor, strokeScale: CGFloat = 2.25) {
         let sx = box.width / 24.0
         let sy = box.height / 24.0
         let s = min(sx, sy)
@@ -67,20 +74,20 @@ enum WireTireGraphics {
 
         let path = NSBezierPath()
         path.move(to: pt(3.5, 7.5))
-        path.line(to: pt(7.6, 17.5))
-        path.line(to: pt(12.0, 10.2))
-        path.line(to: pt(16.4, 17.5))
+        path.line(to: pt(7.8, 17.4))
+        path.line(to: pt(12.0, 10.3))
+        path.line(to: pt(16.2, 17.4))
         path.line(to: pt(20.5, 7.5))
-        path.lineWidth = 2.3 * s
+        path.lineWidth = strokeScale * s
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         path.stroke()
 
-        let entryR: CGFloat = 1.95 * s
+        let entryR: CGFloat = 1.9 * s
         let pEntry = pt(3.5, 7.5)
         NSBezierPath(ovalIn: NSRect(x: pEntry.x - entryR, y: pEntry.y - entryR, width: entryR * 2, height: entryR * 2)).fill()
 
-        let exitR: CGFloat = 2.15 * s
+        let exitR: CGFloat = 2.05 * s
         let pExit = pt(20.5, 7.5)
         NSBezierPath(ovalIn: NSRect(x: pExit.x - exitR, y: pExit.y - exitR, width: exitR * 2, height: exitR * 2)).fill()
     }

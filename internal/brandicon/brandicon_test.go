@@ -12,8 +12,11 @@ func TestRenderAppIconAndICO(t *testing.T) {
 	if !strings.Contains(AppIconSVG, "M34,42 L43,63 L54,46 L65,63 L74,42") {
 		t.Fatal("AppIconSVG missing canonical Android multi-hop W path")
 	}
-	if !strings.Contains(TraySymbolicSVG, "M3.5,7.5 L7.6,17.5 L12,10.2 L16.4,17.5 L20.5,7.5") {
-		t.Fatal("TraySymbolicSVG missing canonical Android 24x24 status bar W path")
+	if !strings.Contains(TraySymbolicSVG, "M5.3,9.1 L8.6,16.4 L12,10.9 L15.4,16.4 L18.7,9.1") || !strings.Contains(TraySymbolicSVG, `opacity="0.45"`) {
+		t.Fatal("TraySymbolicSVG missing monochrome muted-gray capsule W path")
+	}
+	if !strings.Contains(TrayActiveSVG, `mask="url(#wt-active-cutout)"`) {
+		t.Fatal("TrayActiveSVG missing monochrome solid capsule cutout mask")
 	}
 
 	pngBytes, err := RenderAppIconPNG(64)

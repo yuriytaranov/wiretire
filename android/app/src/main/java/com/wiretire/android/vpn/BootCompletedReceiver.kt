@@ -23,12 +23,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (!shouldHandleBroadcastAction(action)) return
 
         val store = AppPolicyStore(context)
+        val defaultRouteId = store.loadDefaultRouteId()
         val (routeId, revision) = store.loadLastRoute()
         val profileExists = File(KeystoreVault.runtimeConfigDir(context), "profile.json").exists()
         val vpnPermGranted = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
 
         if (!shouldAutoStartOnBoot(
                 autoReconnectEnabled = store.loadAutoReconnectOnBoot(),
+                defaultRouteId = defaultRouteId,
                 desiredActive = store.isDesiredActive(),
                 lastRouteId = routeId,
                 profileEnrolled = profileExists,
@@ -39,7 +41,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         }
 
         val routeName = store.loadLastRouteName()
-        Log.i(TAG, "Restoring WireTire VPN on $action: route=$routeId rev=$revision")
+        Log.i(TAG, "Restoring default WireTire VPN on $action: route=$routeId rev=$revision")
         runCatching {
             WireTireVpnService.startBootRestore(
                 context = context,
@@ -64,14 +66,16 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
         internal fun shouldAutoStartOnBoot(
             autoReconnectEnabled: Boolean,
+            defaultRouteId: String,
             desiredActive: Boolean,
             lastRouteId: String,
             profileEnrolled: Boolean,
             vpnPermissionGranted: Boolean
         ): Boolean {
             return autoReconnectEnabled &&
+                defaultRouteId.isNotBlank() &&
                 desiredActive &&
-                lastRouteId.isNotBlank() &&
+                lastRouteId == defaultRouteId &&
                 profileEnrolled &&
                 vpnPermissionGranted
         }

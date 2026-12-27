@@ -108,7 +108,7 @@ PlasmoidItem {
         onClicked: root.expanded = !root.expanded
         PlasmaCore.IconItem {
             anchors.fill: parent
-            source: root.anyConnected ? "wiretire-active" : "wiretire-symbolic"
+            source: root.anyConnected ? "wiretire-active-symbolic" : "wiretire-symbolic"
         }
     }
 

@@ -33,6 +33,7 @@ func main() {
 		mustWrite(filepath.Join(*linuxDir, "wiretire.svg"), []byte(brandicon.AppIconSVG))
 		mustWrite(filepath.Join(*linuxDir, "wiretire-symbolic.svg"), []byte(brandicon.TraySymbolicSVG))
 		mustWrite(filepath.Join(*linuxDir, "wiretire-active.svg"), []byte(brandicon.TrayActiveSVG))
+		mustWrite(filepath.Join(*linuxDir, "wiretire-active-symbolic.svg"), []byte(brandicon.TrayActiveSVG))
 		for _, sz := range []int{48, 128, 256} {
 			pngBytes, err := brandicon.RenderAppIconPNG(sz)
 			if err != nil {

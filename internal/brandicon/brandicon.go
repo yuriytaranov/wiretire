@@ -57,28 +57,35 @@ const AppIconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 80 80
 </svg>
 `
 
-// TraySymbolicSVG is the exact 24x24 monochrome tray / status bar glyph matching Android's ic_wiretire_notification.xml.
+// TraySymbolicSVG is the 24x24 Apple-HIG-inspired monochrome symbolic tray icon for inactive state:
+// muted translucent (`opacity="0.45"`) rounded capsule outline + multi-hop W route inside,
+// using `currentColor` / `ColorScheme-Text` so GNOME Shell, KDE Plasma, and XDG StatusNotifier panels
+// automatically recolor it to muted gray on both dark and light system bars.
 const TraySymbolicSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
   <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #F3F6FA; }</style>
-  <path class="ColorScheme-Text" d="M3.5,7.5 L7.6,17.5 L12,10.2 L16.4,17.5 L20.5,7.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle class="ColorScheme-Text" cx="3.5" cy="7.5" r="2.0" fill="currentColor"/>
-  <circle class="ColorScheme-Text" cx="20.5" cy="7.5" r="2.2" fill="currentColor"/>
+  <g class="ColorScheme-Text" opacity="0.45">
+    <rect x="1.6" y="4.2" width="20.8" height="15.6" rx="4.2" ry="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    <path d="M5.3,9.1 L8.6,16.4 L12,10.9 L15.4,16.4 L18.7,9.1" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="5.3" cy="9.1" r="1.45" fill="currentColor"/>
+    <circle cx="18.7" cy="9.1" r="1.55" fill="currentColor"/>
+  </g>
 </svg>
 `
 
-// TrayActiveSVG is the 24x24 active tunnel tray glyph with WireTire's cyan-to-mint route and mint exit beacon.
+// TrayActiveSVG is the 24x24 Apple-HIG-inspired monochrome symbolic tray icon for active System VPN state:
+// full-opacity (`1.0`, crisp bright white on dark bars / crisp ink on light bars) solid rounded capsule badge
+// with knocked-out transparent multi-hop W route glyph, matching Apple's native `[VPN]` menu bar badge.
 const TrayActiveSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #FFFFFF; }</style>
   <defs>
-    <linearGradient id="wt-tray-grad" x1="3" y1="8" x2="21" y2="7" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#69D4FF"/>
-      <stop offset="55%" stop-color="#5CE0DC"/>
-      <stop offset="100%" stop-color="#60E1B8"/>
-    </linearGradient>
+    <mask id="wt-active-cutout">
+      <rect x="0" y="0" width="24" height="24" fill="#FFFFFF"/>
+      <path d="M5.3,9.1 L8.6,16.4 L12,10.9 L15.4,16.4 L18.7,9.1" fill="none" stroke="#000000" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="5.3" cy="9.1" r="1.55" fill="#000000"/>
+      <circle cx="18.7" cy="9.1" r="1.65" fill="#000000"/>
+    </mask>
   </defs>
-  <path d="M3.5,7.5 L7.6,17.5 L12,10.2 L16.4,17.5 L20.5,7.5" fill="none" stroke="url(#wt-tray-grad)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="3.5" cy="7.5" r="2.0" fill="#69D4FF"/>
-  <circle cx="20.5" cy="7.5" r="3.6" fill="#60E1B8" fill-opacity="0.28"/>
-  <circle cx="20.5" cy="7.5" r="2.2" fill="#60E1B8"/>
+  <rect class="ColorScheme-Text" x="1.2" y="3.8" width="21.6" height="16.4" rx="4.5" ry="4.5" fill="currentColor" mask="url(#wt-active-cutout)"/>
 </svg>
 `
 

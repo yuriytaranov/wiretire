@@ -57,6 +57,7 @@ build_arch_debs() {
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-symbolic.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/apps/wiretire-symbolic.svg"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-symbolic.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/status/wiretire-symbolic.svg"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-active.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/status/wiretire-active.svg"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-active-symbolic.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/status/wiretire-active-symbolic.svg"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-48.png" "${cli_pkg}/usr/share/icons/hicolor/48x48/apps/wiretire.png"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-128.png" "${cli_pkg}/usr/share/icons/hicolor/128x128/apps/wiretire.png"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-256.png" "${cli_pkg}/usr/share/icons/hicolor/256x256/apps/wiretire.png"

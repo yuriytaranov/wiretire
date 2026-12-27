@@ -66,6 +66,7 @@ data class UiState(
     val packageVisibilityRestricted: Boolean = false,
     val lastRouteId: String = "",
     val lastRouteRevision: Long = 0,
+    val defaultRouteId: String = "",
     val autoReconnectOnBoot: Boolean = true,
     val generatedInviteUri: String? = null,
     val generatedInviteTargetDevice: String? = null,
@@ -317,6 +318,7 @@ class WireTireController(private val appContext: Context) {
                 stagedPolicy = policyStore.loadPolicy(),
                 lastRouteId = policyStore.loadLastRoute().first,
                 lastRouteRevision = policyStore.loadLastRoute().second,
+                defaultRouteId = policyStore.loadDefaultRouteId(),
                 autoReconnectOnBoot = policyStore.loadAutoReconnectOnBoot(),
                 keystoreBacked = KeystoreVault.isVaultBacked(appContext)
             )
@@ -429,13 +431,19 @@ class WireTireController(private val appContext: Context) {
             }
             val saved = policyStore.loadPolicy()
             val last = policyStore.loadLastRoute()
+            var defRouteId = policyStore.loadDefaultRouteId()
             snap.onSuccess { s ->
+                if (s.controlState == "connected" && defRouteId.isNotBlank() && s.routes.none { it.routeId == defRouteId }) {
+                    defRouteId = ""
+                    policyStore.saveDefaultRouteId("")
+                }
                 val merged = CoreSnapshotMerger.mergeCoreSnapshot(_ui.value, s)
                 _ui.value = merged.copy(
                     savedPolicy = saved,
                     stagedPolicy = if (merged.hasUnappliedPolicyChanges) merged.stagedPolicy else saved,
                     lastRouteId = last.first,
                     lastRouteRevision = last.second,
+                    defaultRouteId = defRouteId,
                     keystoreBacked = KeystoreVault.isVaultBacked(appContext)
                 )
                 // If access revocation was confirmed while VPN is active, initiate clean stop immediately.
@@ -730,8 +738,15 @@ class WireTireController(private val appContext: Context) {
             res.onSuccess {
                 val curAfter = _ui.value
                 val clearDraft = curAfter.editorDraft.routeId == routeId
+                val clearedDefault = if (curAfter.defaultRouteId == routeId) {
+                    policyStore.saveDefaultRouteId("")
+                    ""
+                } else {
+                    curAfter.defaultRouteId
+                }
                 _ui.value = curAfter.copy(
                     busyMessage = null,
+                    defaultRouteId = clearedDefault,
                     editorDraft = if (clearDraft) RouteDraft.empty() else curAfter.editorDraft,
                     activeTab = if (clearDraft && curAfter.activeTab == AppTab.EDITOR) AppTab.ROUTES else curAfter.activeTab,
                     applyPromptRouteId = if (curAfter.applyPromptRouteId == routeId) null else curAfter.applyPromptRouteId,
@@ -1136,6 +1151,24 @@ class WireTireController(private val appContext: Context) {
 
     fun prepareVpnIntent(): android.content.Intent? = VpnService.prepare(appContext)
 
+    fun setDefaultRoute(routeId: String) {
+        val clean = routeId.trim()
+        policyStore.saveDefaultRouteId(clean)
+        val routeName = _ui.value.core.routes
+            .firstOrNull { it.routeId == clean }
+            ?.name
+            ?.ifBlank { clean }
+            ?: clean
+        _ui.value = _ui.value.copy(
+            defaultRouteId = clean,
+            toastMessage = if (clean.isNotEmpty()) {
+                "Маршрут по умолчанию: $routeName"
+            } else {
+                "Маршрут по умолчанию снят"
+            }
+        )
+    }
+
     fun setAutoReconnectOnBoot(enabled: Boolean) {
         policyStore.saveAutoReconnectOnBoot(enabled)
         _ui.value = _ui.value.copy(
@@ -1160,9 +1193,11 @@ class WireTireController(private val appContext: Context) {
                 GoBridge.init(cfgDir)
             }
             policyStore.saveLastRoute("", 0L, "", desiredActive = false)
+            policyStore.saveDefaultRouteId("")
             _ui.value = _ui.value.copy(
                 activeTab = AppTab.ROUTES,
                 ownerScreenOpen = false,
+                defaultRouteId = "",
                 editorDraft = RouteDraft.empty(),
                 routeCheck = null,
                 invitePreview = null,

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.wiretire.android.bridge.CoreStateSnapshot
@@ -795,6 +796,7 @@ class WireTireComposeUiTest {
         assertTrue(
             com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
                 autoReconnectEnabled = true,
+                defaultRouteId = "work",
                 desiredActive = true,
                 lastRouteId = "work",
                 profileEnrolled = true,
@@ -804,6 +806,7 @@ class WireTireComposeUiTest {
         assertFalse(
             com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
                 autoReconnectEnabled = true,
+                defaultRouteId = "work",
                 desiredActive = false, // manually disconnected before reboot -> stay off!
                 lastRouteId = "work",
                 profileEnrolled = true,
@@ -813,6 +816,8 @@ class WireTireComposeUiTest {
 
         val store = com.wiretire.android.policy.AppPolicyStore(composeRule.activity)
         assertTrue("autoReconnectOnBoot enabled by default", store.loadAutoReconnectOnBoot())
+        store.saveDefaultRouteId("work")
+        assertEquals("work", store.loadDefaultRouteId())
         store.saveLastRoute("work", 2L, "Работа", desiredActive = true)
         assertTrue(store.isDesiredActive())
         assertEquals("Работа", store.loadLastRouteName())
@@ -913,5 +918,67 @@ class WireTireComposeUiTest {
         composeRule.onNodeWithText("Подтверждаю отпечаток сервера этой сети").performClick()
         composeRule.onNodeWithText("Зарегистрировать устройство").assertIsEnabled().performClick()
         assertEquals("mobile-revoked", submittedDeviceId)
+    }
+
+    @Test
+    fun defaultRoute_fliesToTopViaDetailsSwitch_andViaLongPressDragAndDrop() {
+        var state by mutableStateOf(ownerState(activeTab = AppTab.ROUTES))
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onSetDefaultRoute = { routeId ->
+                        state = state.copy(defaultRouteId = routeId)
+                    }
+                )
+            )
+        }
+
+        // Initially no default route section is displayed, and "Для поездок" is below "Работа"
+        assertEquals(0, composeRule.onAllNodesWithText("Маршрут по умолчанию").fetchSemanticsNodes().size)
+        val initialWorkTop = composeRule.onNodeWithText("Работа").getUnclippedBoundsInRoot().top
+        val initialTravelTop = composeRule.onNodeWithText("Для поездок").getUnclippedBoundsInRoot().top
+        assertTrue("Для поездок starts below Работа", initialTravelTop > initialWorkTop)
+
+        // 1. Open details sheet for "Для поездок" and toggle "Маршрут по умолчанию" ON
+        composeRule.onNodeWithText("Для поездок").performClick()
+        composeRule.onNodeWithText("Маршрут по умолчанию").assertIsDisplayed().performClick()
+        assertEquals("travel", state.defaultRouteId)
+
+        // Dismiss sheet -> verify "Для поездок" moved above "Работа" under "Маршрут по умолчанию"
+        composeRule.onNodeWithContentDescription("Закрыть").performClick()
+        composeRule.onNodeWithText("Маршрут по умолчанию").assertIsDisplayed()
+        composeRule.onNodeWithText("Все маршруты").assertIsDisplayed()
+        val promotedTravelTop = composeRule.onNodeWithText("Для поездок").getUnclippedBoundsInRoot().top
+        val afterWorkTop = composeRule.onNodeWithText("Работа").getUnclippedBoundsInRoot().top
+        assertTrue("Для поездок flew above Работа", promotedTravelTop < afterWorkTop)
+
+        // 2. Long-press drag "Для поездок" DOWN into the lower list to unset default route
+        composeRule.onNodeWithText("Для поездок").performTouchInput {
+            down(center)
+            advanceEventTime(750L)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 520f))
+            advanceEventTime(50L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("", state.defaultRouteId)
+        assertEquals(0, composeRule.onAllNodesWithText("Маршрут по умолчанию").fetchSemanticsNodes().size)
+
+        // 3. Long-press drag "Резервный" UP to the top drop zone to promote it to default route
+        composeRule.onNodeWithText("Резервный").performTouchInput {
+            down(center)
+            advanceEventTime(750L)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -420f))
+            advanceEventTime(50L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("reserve", state.defaultRouteId)
+        composeRule.onNodeWithText("Маршрут по умолчанию").assertIsDisplayed()
+        val reserveTop = composeRule.onNodeWithText("Резервный").getUnclippedBoundsInRoot().top
+        val workTopNow = composeRule.onNodeWithText("Работа").getUnclippedBoundsInRoot().top
+        assertTrue("Резервный dragged into top default slot above Работа", reserveTop < workTopNow)
     }
 }

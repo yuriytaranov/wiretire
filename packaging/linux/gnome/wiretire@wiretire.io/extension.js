@@ -74,7 +74,7 @@ function unixSocketHTTP(method, path, bodyObj, callback) {
 }
 
 function resolveStatusGIcon(active) {
-    const fileName = active ? 'wiretire-active.svg' : 'wiretire-symbolic.svg';
+    const fileName = active ? 'wiretire-active-symbolic.svg' : 'wiretire-symbolic.svg';
     const candidates = [
         `/usr/share/icons/hicolor/scalable/status/${fileName}`,
         `/usr/local/share/icons/hicolor/scalable/status/${fileName}`,
@@ -84,7 +84,7 @@ function resolveStatusGIcon(active) {
             return Gio.FileIcon.new(Gio.File.new_for_path(p));
         }
     }
-    return Gio.ThemedIcon.new(active ? 'wiretire-active' : 'wiretire-symbolic');
+    return Gio.ThemedIcon.new(active ? 'wiretire-active-symbolic' : 'wiretire-symbolic');
 }
 
 const WireTireIndicator = GObject.registerClass(

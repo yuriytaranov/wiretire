@@ -176,8 +176,11 @@ class WireTireVpnService : VpnService() {
             ACTION_BOOT_RESTORE, VpnService.SERVICE_INTERFACE -> {
                 val store = AppPolicyStore(this)
                 val (savedId, savedRev) = store.loadLastRoute()
-                val routeId = intent?.getStringExtra(EXTRA_ROUTE_ID)?.ifBlank { savedId } ?: savedId
-                val revision = intent?.getLongExtra(EXTRA_REVISION, savedRev) ?: savedRev
+                val defaultId = store.loadDefaultRouteId()
+                val fallbackId = if (action == VpnService.SERVICE_INTERFACE && defaultId.isNotBlank()) defaultId else savedId
+                val routeId = intent?.getStringExtra(EXTRA_ROUTE_ID)?.ifBlank { fallbackId } ?: fallbackId
+                val revision = intent?.getLongExtra(EXTRA_REVISION, if (routeId == savedId) savedRev else 0L)
+                    ?: if (routeId == savedId) savedRev else 0L
                 val routeNameHint = intent?.getStringExtra(EXTRA_ROUTE_NAME)
                     ?.ifBlank { store.loadLastRouteName() }
                     ?: store.loadLastRouteName()

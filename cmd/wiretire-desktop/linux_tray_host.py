@@ -47,7 +47,7 @@ class WireTireLinuxTray:
         self.indicator = None
         self.status_icon = None
         self.icon_idle = self._resolve_icon("wiretire-symbolic", "network-offline-symbolic")
-        self.icon_active = self._resolve_icon("wiretire-active", "network-vpn-symbolic")
+        self.icon_active = self._resolve_icon("wiretire-active-symbolic", "network-vpn-symbolic")
 
         if AppIndicator is not None:
             self.indicator = AppIndicator.Indicator.new(
@@ -109,7 +109,7 @@ class WireTireLinuxTray:
     def _set_status_icon(self, active: bool):
         if self.status_icon is None:
             return
-        name = "wiretire-active" if active else "wiretire-symbolic"
+        name = "wiretire-active-symbolic" if active else "wiretire-symbolic"
         for base in ("/usr/share/icons/hicolor/scalable/status", "/usr/local/share/icons/hicolor/scalable/status"):
             svg_path = os.path.join(base, f"{name}.svg")
             if os.path.isfile(svg_path):

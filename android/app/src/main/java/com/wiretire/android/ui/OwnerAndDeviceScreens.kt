@@ -1732,7 +1732,7 @@ internal fun DeviceProfileSheet(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Восстанавливать активный VPN при запуске Android",
+                        text = "Запускать маршрут по умолчанию с ОС, если был активен",
                         color = WtTextSecondary,
                         fontSize = 12.5.sp
                     )

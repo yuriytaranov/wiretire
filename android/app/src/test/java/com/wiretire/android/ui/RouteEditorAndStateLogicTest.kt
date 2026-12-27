@@ -358,4 +358,55 @@ class RouteEditorAndStateLogicTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun bootCompletedReceiver_autoStartsOnlyWhenDefaultRouteWasActiveAtShutdown() {
+        // 1. Default route set ("work") and WAS active at shutdown -> true
+        assertTrue(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                defaultRouteId = "work",
+                desiredActive = true,
+                lastRouteId = "work",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+
+        // 2. Default route set ("work") but was OFF at shutdown -> false
+        assertFalse(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                defaultRouteId = "work",
+                desiredActive = false,
+                lastRouteId = "work",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+
+        // 3. A different non-default route ("travel") was active at shutdown -> false
+        assertFalse(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                defaultRouteId = "work",
+                desiredActive = true,
+                lastRouteId = "travel",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+
+        // 4. No default route set -> false
+        assertFalse(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                defaultRouteId = "",
+                desiredActive = true,
+                lastRouteId = "work",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+    }
 }

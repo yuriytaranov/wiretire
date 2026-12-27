@@ -54,16 +54,31 @@ inline double DistToTrayWGlyph24(double x, double y) {
     return std::min({best, dEntry, dExit});
 }
 
-/// Renders a crisp 4x4 supersampled 32-bit ARGB Win32 HICON matching macOS tray behavior:
-/// - Standard: monochrome template-like W glyph adapting to Windows 11 Light/Dark taskbar
-/// - SystemVpnActive: mint-emerald rounded badge (#35D8A6) with dark #07131D W glyph inside
-/// - SystemVpnTransition: amber rounded badge (#F5B955) with dark #07131D W glyph inside
+/// Signed distance to rounded capsule centered at (12, 12) in 24x24 space (negative = inside).
+inline double SignedDistTrayCapsule24(double cx, double cy, double halfW, double halfH, double rad) {
+    double dx = std::abs(cx - 12.0) - (halfW - rad);
+    double dy = std::abs(cy - 12.0) - (halfH - rad);
+    double outD = std::hypot(std::max(dx, 0.0), std::max(dy, 0.0));
+    double inD = std::min(std::max(dx, dy), 0.0);
+    return outD + inD - rad;
+}
+
+/// Renders a crisp 4x4 supersampled 32-bit ARGB Win32 HICON following Apple-HIG monochrome styling
+/// adapted natively to Windows 11 Light/Dark taskbar:
+/// - Standard (Inactive): muted gray (`alpha = 0.45`) rounded capsule outline + W route inside
+/// - SystemVpnTransition (Connecting): medium (`alpha = 0.72`) rounded capsule outline + W route inside
+/// - SystemVpnActive (Connected): solid bright white (`#FFFFFF` on dark taskbar / `#14181F` on light taskbar, `alpha = 1.0`)
+///   rounded capsule badge with transparent knocked-out W route glyph.
 inline HICON CreateTrayStateIcon(TrayVisualState state, int sizePx = 0) {
     if (sizePx <= 0) {
         sizePx = GetSystemMetrics(SM_CXSMICON);
         if (sizePx < 16) sizePx = 16;
     }
     const bool lightTaskbar = IsWindowsTaskbarLightTheme();
+    const double inkR = lightTaskbar ? (0x14 / 255.0) : 1.0;
+    const double inkG = lightTaskbar ? (0x18 / 255.0) : 1.0;
+    const double inkB = lightTaskbar ? (0x1F / 255.0) : 1.0;
+
     const int samples = 4;
     const double invS2 = 1.0 / (samples * samples);
 
@@ -90,48 +105,33 @@ inline HICON CreateTrayStateIcon(TrayVisualState state, int sizePx = 0) {
                 double ny = (py + (sy + 0.5) / samples) / sizePx; // 0..1
                 for (int sx = 0; sx < samples; ++sx) {
                     double nx = (px + (sx + 0.5) / samples) / sizePx; // 0..1
-                    double r = 0, g = 0, b = 0, a = 0;
+                    double cx = nx * 24.0;
+                    double cy = ny * 24.0;
 
-                    if (state == TrayVisualState::Standard) {
-                        double gx = nx * 24.0;
-                        double gy = ny * 24.0;
-                        bool hit = DistToTrayWGlyph24(gx, gy) <= 1.18 ||
-                                   std::hypot(gx - 3.5, gy - 7.5) <= 2.05 ||
-                                   std::hypot(gx - 20.5, gy - 7.5) <= 2.25;
-                        if (hit) {
+                    // Inner W scaled inside 24x24 capsule
+                    double gx = (cx - 12.0) * 1.30 + 12.0;
+                    double gy = (cy - 12.1) * 1.30 + 12.0;
+                    bool hitW = DistToTrayWGlyph24(gx, gy) <= 1.24 ||
+                                std::hypot(gx - 3.5, gy - 7.5) <= 2.0 ||
+                                std::hypot(gx - 20.5, gy - 7.5) <= 2.15;
+
+                    double a = 0.0;
+                    if (state == TrayVisualState::SystemVpnActive) {
+                        double sd = SignedDistTrayCapsule24(cx, cy, 11.2, 8.6, 4.4);
+                        if (sd <= 0.0 && !hitW) {
                             a = 1.0;
-                            if (lightTaskbar) {
-                                r = 0x14 / 255.0; g = 0x1C / 255.0; b = 0x26 / 255.0;
-                            } else {
-                                r = 0xF3 / 255.0; g = 0xF6 / 255.0; b = 0xFA / 255.0;
-                            }
                         }
                     } else {
-                        // Rounded square/capsule badge in 24x24 space: center (12,12), half-size (11.2, 9.2), corner radius 4.8
-                        double cx = nx * 24.0, cy = ny * 24.0;
-                        double qx = std::max(std::abs(cx - 12.0) - (11.4 - 4.6), 0.0);
-                        double qy = std::max(std::abs(cy - 12.0) - (9.4 - 4.6), 0.0);
-                        if (std::hypot(qx, qy) <= 4.6) {
-                            a = 1.0;
-                            if (state == TrayVisualState::SystemVpnActive) {
-                                r = 0x35 / 255.0; g = 0xD8 / 255.0; b = 0xA6 / 255.0;
-                            } else {
-                                r = 0xF5 / 255.0; g = 0xB9 / 255.0; b = 0x55 / 255.0;
-                            }
-                            // Inner W scaled inside badge
-                            double gx = (cx - 12.0) * 1.28 + 12.0;
-                            double gy = (cy - 12.2) * 1.28 + 12.0;
-                            bool hit = DistToTrayWGlyph24(gx, gy) <= 1.22 ||
-                                       std::hypot(gx - 3.5, gy - 7.5) <= 2.05 ||
-                                       std::hypot(gx - 20.5, gy - 7.5) <= 2.25;
-                            if (hit) {
-                                r = 0x07 / 255.0; g = 0x13 / 255.0; b = 0x1D / 255.0;
-                            }
+                        double sd = SignedDistTrayCapsule24(cx, cy, 10.6, 8.1, 4.0);
+                        bool hitBorder = std::abs(sd) <= 0.78;
+                        if (hitBorder || hitW) {
+                            a = (state == TrayVisualState::SystemVpnTransition) ? 0.74 : 0.45;
                         }
                     }
-                    sumR += r * a;
-                    sumG += g * a;
-                    sumB += b * a;
+
+                    sumR += inkR * a;
+                    sumG += inkG * a;
+                    sumB += inkB * a;
                     sumA += a;
                 }
             }

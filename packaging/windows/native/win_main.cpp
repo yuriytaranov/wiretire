@@ -208,6 +208,7 @@ private:
     bool trayAdded_ = false;
     HICON hTrayIcon_ = nullptr;
     TrayVisualState lastTrayState_ = static_cast<TrayVisualState>(-1);
+    bool lastLightTaskbar_ = false;
 
     // State & Navigation
     std::mutex stateMu_;
@@ -382,6 +383,7 @@ private:
     }
 
     void InstallTrayIcon() {
+        lastLightTaskbar_ = IsWindowsTaskbarLightTheme();
         hTrayIcon_ = CreateTrayStateIcon(TrayVisualState::Standard);
         lastTrayState_ = TrayVisualState::Standard;
         nid_.cbSize = sizeof(nid_);
@@ -397,12 +399,14 @@ private:
     void UpdateTrayIcon(const JVal& st) {
         if (!trayAdded_) return;
         TrayVisualState desired = ComputeTrayState(st);
-        if (desired == lastTrayState_) return;
+        bool lightNow = IsWindowsTaskbarLightTheme();
+        if (desired == lastTrayState_ && lightNow == lastLightTaskbar_) return;
         HICON nextIcon = CreateTrayStateIcon(desired);
         if (!nextIcon) return;
         HICON old = hTrayIcon_;
         hTrayIcon_ = nextIcon;
         lastTrayState_ = desired;
+        lastLightTaskbar_ = lightNow;
         nid_.hIcon = hTrayIcon_;
         nid_.uFlags = NIF_ICON | NIF_TIP;
         Shell_NotifyIconW(NIM_MODIFY, &nid_);

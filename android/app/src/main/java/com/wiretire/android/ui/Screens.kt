@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +25,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -77,6 +85,7 @@ data class WireTireUiActions(
     val onImportCaKey: (rawContent: String, passphrase: String) -> Unit = { _, _ -> },
     val onRemoveLocalCa: () -> Unit = {},
     val onSetControlEndpoint: (String) -> Unit = {},
+    val onSetDefaultRoute: (String) -> Unit = {},
     val onSetAutoReconnectOnBoot: (Boolean) -> Unit = {},
     val onApproveEnrollment: (enrollmentId: String, fingerprint: String) -> Unit = { _, _ -> },
     val onRevokeDevice: (deviceId: String) -> Unit = {},
@@ -140,6 +149,7 @@ fun WireTireApp(
             onImportCaKey = controller::importCaKey,
             onRemoveLocalCa = controller::removeLocalCaKey,
             onSetControlEndpoint = controller::setControlEndpoint,
+            onSetDefaultRoute = controller::setDefaultRoute,
             onSetAutoReconnectOnBoot = controller::setAutoReconnectOnBoot,
             onApproveEnrollment = controller::approveEnrollment,
             onRevokeDevice = controller::revokeDevice,
@@ -640,6 +650,121 @@ private fun RoutesScreen(
     var pendingEditRouteId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteRoute by remember { mutableStateOf<RouteItem?>(null) }
 
+    // Default route separation + long-press drag & drop state
+    val defaultRoute = remember(core.routes, state.defaultRouteId) {
+        if (state.defaultRouteId.isBlank()) null
+        else core.routes.firstOrNull { it.routeId == state.defaultRouteId }
+    }
+    val regularRoutes = remember(core.routes, defaultRoute?.routeId) {
+        if (defaultRoute == null) core.routes
+        else core.routes.filter { it.routeId != defaultRoute.routeId }
+    }
+
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    var draggingRoute by remember { mutableStateOf<RouteItem?>(null) }
+    var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
+    var listTopInRoot by remember { mutableFloatStateOf(0f) }
+    var defaultCardBottomInRoot by remember { mutableFloatStateOf(0f) }
+
+    val dropZoneHeightPx = with(density) { 108.dp.toPx() }
+    val topDropThresholdY = if (defaultRoute != null && defaultCardBottomInRoot > listTopInRoot) {
+        defaultCardBottomInRoot + with(density) { 18.dp.toPx() }
+    } else {
+        listTopInRoot + dropZoneHeightPx
+    }
+    val isDraggingNonDefault = draggingRoute != null && draggingRoute?.routeId != defaultRoute?.routeId
+    val isDraggingDefault = draggingRoute != null && draggingRoute?.routeId == defaultRoute?.routeId
+    val hoveringPromoteZone = isDraggingNonDefault && dragPointerInRoot.y <= topDropThresholdY
+    val hoveringDemoteZone = isDraggingDefault && dragPointerInRoot.y > (topDropThresholdY + with(density) { 24.dp.toPx() })
+
+    @Composable
+    fun RenderSingleRouteRow(route: RouteItem) {
+        val isActive = vpn.active && vpn.routeId == route.routeId
+        val isDisconnecting = state.disconnectingRouteId == route.routeId
+        val isConnecting = state.pendingConnectRouteId == route.routeId ||
+            (vpn.connecting && vpn.connectingRouteId == route.routeId)
+        val isPending = isConnecting || isDisconnecting
+        val displayRev = if (isActive) vpn.revision else route.activeRevision
+        val brokenHop = RouteEditorLogic.findBrokenHopForRoute(
+            route = route,
+            revision = displayRev,
+            observations = core.observations,
+            routeCheck = state.routeCheck
+        )
+        val activeTunnelFailing = isActive && (
+            core.tunnel.state == "retrying" ||
+                core.tunnel.lastErrorCode == "EXIT_UNREACHABLE"
+            )
+        val isBroken = brokenHop != null || activeTunnelFailing
+        val hasNewerPublished = isActive && route.activeRevision > vpn.revision
+
+        val subLine: String? = when {
+            state.disconnectingRouteId == route.routeId -> "Отключение…"
+            isPending -> "Подключение…"
+            brokenHop != null -> {
+                val fromName = RouteEditorLogic.nodeDisplayName(brokenHop.from, nodesById)
+                val toName = RouteEditorLogic.nodeDisplayName(brokenHop.to, nodesById)
+                "Нет связи · $fromName → $toName"
+            }
+            activeTunnelFailing -> "Нет связи"
+            hasNewerPublished -> "Есть изменения"
+            else -> null
+        }
+
+        RouteListRow(
+            route = route,
+            isActive = isActive,
+            isPending = isPending,
+            isBroken = isBroken,
+            isBeingDragged = draggingRoute?.routeId == route.routeId,
+            subLine = subLine,
+            toggleEnabled = when {
+                isActive -> !state.isTunnelTransitioning
+                state.isTunnelTransitioning -> false
+                route.activeRevision <= 0 -> false
+                else -> true
+            },
+            onOpenInfo = {
+                infoRouteId = route.routeId
+                infoSheetMode = RouteSheetMode.OVERVIEW
+            },
+            onToggle = {
+                if (isActive) {
+                    actions.onDisconnectRoute(route.routeId)
+                } else {
+                    actions.onConnectRoute(route.routeId, route.activeRevision)
+                }
+            },
+            onLongPressDragStart = { startInRoot ->
+                draggingRoute = route
+                dragPointerInRoot = startInRoot
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+            onLongPressDragBy = { delta ->
+                dragPointerInRoot += delta
+            },
+            onLongPressDragEnd = {
+                val dragged = draggingRoute
+                if (dragged != null) {
+                    if (dragged.routeId != defaultRoute?.routeId && dragPointerInRoot.y <= topDropThresholdY) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        actions.onSetDefaultRoute(dragged.routeId)
+                    } else if (dragged.routeId == defaultRoute?.routeId &&
+                        dragPointerInRoot.y > (topDropThresholdY + with(density) { 24.dp.toPx() })
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        actions.onSetDefaultRoute("")
+                    }
+                }
+                draggingRoute = null
+            },
+            onLongPressDragCancel = {
+                draggingRoute = null
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Header: "Маршруты" + ⋮
         Row(
@@ -708,10 +833,15 @@ private fun RoutesScreen(
         PullToRefreshBox(
             isRefreshing = state.loading,
             onRefresh = actions.onRefresh,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .onGloballyPositioned { coords ->
+                    listTopInRoot = coords.positionInRoot().y
+                }
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = draggingRoute == null,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -813,68 +943,141 @@ private fun RoutesScreen(
                         }
                     }
                 } else {
-                    item(key = "routes_panel") {
-                        PanelContainer {
-                            core.routes.forEachIndexed { idx, route ->
-                                if (idx > 0) PanelDivider()
-                                val isActive = vpn.active && vpn.routeId == route.routeId
-                                val isDisconnecting = state.disconnectingRouteId == route.routeId
-                                val isConnecting = state.pendingConnectRouteId == route.routeId ||
-                                    (vpn.connecting && vpn.connectingRouteId == route.routeId)
-                                val isPending = isConnecting || isDisconnecting
-                                val displayRev = if (isActive) vpn.revision else route.activeRevision
-                                val brokenHop = RouteEditorLogic.findBrokenHopForRoute(
-                                    route = route,
-                                    revision = displayRev,
-                                    observations = core.observations,
-                                    routeCheck = state.routeCheck
-                                )
-                                val activeTunnelFailing = isActive && (
-                                    core.tunnel.state == "retrying" ||
-                                        core.tunnel.lastErrorCode == "EXIT_UNREACHABLE"
-                                    )
-                                val isBroken = brokenHop != null || activeTunnelFailing
-                                val hasNewerPublished = isActive && route.activeRevision > vpn.revision
-
-                                val subLine: String? = when {
-                                    state.disconnectingRouteId == route.routeId -> "Отключение…"
-                                    isPending -> "Подключение…"
-                                    brokenHop != null -> {
-                                        val fromName = RouteEditorLogic.nodeDisplayName(brokenHop.from, nodesById)
-                                        val toName = RouteEditorLogic.nodeDisplayName(brokenHop.to, nodesById)
-                                        "Нет связи · $fromName → $toName"
-                                    }
-                                    activeTunnelFailing -> "Нет связи"
-                                    hasNewerPublished -> "Есть изменения"
-                                    else -> null
+                    if (defaultRoute != null) {
+                        item(key = "default_route_section") {
+                            Column(
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    defaultCardBottomInRoot = coords.positionInRoot().y + coords.size.height
                                 }
-
-                                RouteListRow(
-                                    route = route,
-                                    isActive = isActive,
-                                    isPending = isPending,
-                                    isBroken = isBroken,
-                                    subLine = subLine,
-                                    toggleEnabled = when {
-                                        isActive -> !state.isTunnelTransitioning
-                                        state.isTunnelTransitioning -> false
-                                        route.activeRevision <= 0 -> false
-                                        else -> true
-                                    },
-                                    onOpenInfo = {
-                                        infoRouteId = route.routeId
-                                        infoSheetMode = RouteSheetMode.OVERVIEW
-                                    },
-                                    onToggle = {
-                                        if (isActive) {
-                                            actions.onDisconnectRoute(route.routeId)
-                                        } else {
-                                            actions.onConnectRoute(route.routeId, route.activeRevision)
-                                        }
-                                    }
-                                )
+                            ) {
+                                SectionLabel("Маршрут по умолчанию")
+                                Surface(
+                                    color = WtPanel,
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = if (hoveringPromoteZone) 1.8.dp else 1.dp,
+                                            color = if (hoveringPromoteZone) WtOkMint else WtAccent.copy(alpha = 0.36f),
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                ) {
+                                    RenderSingleRouteRow(defaultRoute)
+                                }
                             }
                         }
+                    }
+
+                    if (regularRoutes.isNotEmpty()) {
+                        item(key = "routes_panel") {
+                            Column {
+                                if (defaultRoute != null) {
+                                    SectionLabel(
+                                        if (hoveringDemoteZone) "Отпустите, чтобы убрать из маршрута по умолчанию"
+                                        else "Все маршруты"
+                                    )
+                                }
+                                PanelContainer {
+                                    regularRoutes.forEachIndexed { idx, route ->
+                                        if (idx > 0) PanelDivider()
+                                        RenderSingleRouteRow(route)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Overlay top drop target when dragging a non-default route and no top card is pinned yet
+            if (isDraggingNonDefault && defaultRoute == null) {
+                Surface(
+                    color = WtPanel.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(18.dp),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .heightIn(min = 76.dp)
+                        .border(
+                            width = if (hoveringPromoteZone) 2.dp else 1.2.dp,
+                            color = if (hoveringPromoteZone) WtOkMint else WtAccent.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PushPin,
+                            contentDescription = null,
+                            tint = if (hoveringPromoteZone) WtOkMint else WtAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Маршрут по умолчанию",
+                                color = if (hoveringPromoteZone) WtOkMint else WtTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (hoveringPromoteZone) {
+                                    "Отпустите, чтобы закрепить вверху и запускать с ОС"
+                                } else {
+                                    "Перетащите маршрут сюда"
+                                },
+                                color = WtTextSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating dragged route card following finger
+            draggingRoute?.let { dragged ->
+                val floatY = (dragPointerInRoot.y - listTopInRoot - with(density) { 28.dp.toPx() })
+                    .coerceAtLeast(0f)
+                Surface(
+                    color = WtMenuBg,
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp)
+                        .graphicsLayer {
+                            translationY = floatY
+                        }
+                        .border(1.2.dp, WtAccent, RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = dragged.name.ifBlank { dragged.routeId },
+                            color = WtTextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = when {
+                                hoveringPromoteZone -> "В маршрут по умолчанию"
+                                hoveringDemoteZone -> "Убрать по умолчанию"
+                                else -> "Перетащите вверх"
+                            },
+                            color = if (hoveringPromoteZone) WtOkMint else WtAccent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -911,6 +1114,9 @@ private fun RoutesScreen(
                 infoRouteId = null
                 infoSheetMode = RouteSheetMode.OVERVIEW
                 actions.onConnectRoute(selectedRoute.routeId, selectedRoute.activeRevision)
+            },
+            onToggleDefault = { makeDefault ->
+                actions.onSetDefaultRoute(if (makeDefault) selectedRoute.routeId else "")
             },
             onDelete = {
                 infoRouteId = null
@@ -1045,10 +1251,15 @@ private fun RouteListRow(
     isActive: Boolean,
     isPending: Boolean,
     isBroken: Boolean,
+    isBeingDragged: Boolean = false,
     subLine: String?,
     toggleEnabled: Boolean,
     onOpenInfo: () -> Unit,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onLongPressDragStart: (Offset) -> Unit = {},
+    onLongPressDragBy: (Offset) -> Unit = {},
+    onLongPressDragEnd: () -> Unit = {},
+    onLongPressDragCancel: () -> Unit = {}
 ) {
     val displayTitle = route.name.ifBlank { route.routeId }
     val titleColor = when {
@@ -1061,11 +1272,29 @@ private fun RouteListRow(
         isBroken -> FontWeight.Medium
         else -> FontWeight.Normal
     }
+    var rowOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .graphicsLayer { alpha = if (isBeingDragged) 0.38f else 1f }
+            .onGloballyPositioned { coords ->
+                rowOriginInRoot = coords.positionInRoot()
+            }
+            .pointerInput(route.routeId) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        onLongPressDragStart(rowOriginInRoot + localOffset)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onLongPressDragBy(dragAmount)
+                    },
+                    onDragEnd = onLongPressDragEnd,
+                    onDragCancel = onLongPressDragCancel
+                )
+            }
             .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1136,6 +1365,7 @@ private fun RouteDetailsBottomSheet(
     onCheck: (Long) -> Unit,
     onEdit: () -> Unit,
     onApplyUpdatedRevision: () -> Unit,
+    onToggleDefault: (Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val vpn = state.vpn
@@ -1208,7 +1438,41 @@ private fun RouteDetailsBottomSheet(
                     )
                 }
 
-                Spacer(Modifier.height(18.dp))
+                // Default VPN route toggle ("Маршрут по умолчанию")
+                val isDefaultRoute = state.defaultRouteId == route.routeId
+                Spacer(Modifier.height(14.dp))
+                PanelContainer(inSheet = true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleDefault(!isDefaultRoute) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Маршрут по умолчанию",
+                                color = WtTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Закрепляется вверху и стартует с ОС, если был активен",
+                                color = WtTextSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        WireTireSwitch(
+                            checked = isDefaultRoute,
+                            onCheckedChange = { onToggleDefault(!isDefaultRoute) },
+                            routeLabel = "Маршрут по умолчанию",
+                            enabled = true
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
                 PanelContainer(inSheet = true) {
                     var hasPrev = false
                     if (!state.isControlOffline && !state.isRevoked) {

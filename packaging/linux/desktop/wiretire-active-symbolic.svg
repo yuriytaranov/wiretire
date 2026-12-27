@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #FFFFFF; }</style>
+  <defs>
+    <mask id="wt-active-cutout">
+      <rect x="0" y="0" width="24" height="24" fill="#FFFFFF"/>
+      <path d="M5.3,9.1 L8.6,16.4 L12,10.9 L15.4,16.4 L18.7,9.1" fill="none" stroke="#000000" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="5.3" cy="9.1" r="1.55" fill="#000000"/>
+      <circle cx="18.7" cy="9.1" r="1.65" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect class="ColorScheme-Text" x="1.2" y="3.8" width="21.6" height="16.4" rx="4.5" ry="4.5" fill="currentColor" mask="url(#wt-active-cutout)"/>
+</svg>

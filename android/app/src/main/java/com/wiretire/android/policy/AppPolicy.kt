@@ -254,6 +254,13 @@ class AppPolicyStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_RECONNECT_ON_BOOT, enabled).apply()
     }
 
+    fun loadDefaultRouteId(): String =
+        prefs.getString(KEY_DEFAULT_ROUTE_ID, "") ?: ""
+
+    fun saveDefaultRouteId(routeId: String) {
+        prefs.edit().putString(KEY_DEFAULT_ROUTE_ID, routeId.trim()).apply()
+    }
+
     companion object {
         private const val KEY_MODE = "policy_mode"
         private const val KEY_PACKAGES = "policy_packages"
@@ -262,5 +269,6 @@ class AppPolicyStore(context: Context) {
         private const val KEY_LAST_ROUTE_NAME = "last_route_name"
         private const val KEY_DESIRED_ACTIVE = "vpn_desired_active"
         private const val KEY_AUTO_RECONNECT_ON_BOOT = "auto_reconnect_on_boot"
+        private const val KEY_DEFAULT_ROUTE_ID = "default_route_id"
     }
 }
