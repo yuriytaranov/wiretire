@@ -258,4 +258,26 @@ func TestNativeControllerExternalVPNConflictAndLANPreservation(t *testing.T) {
 	if !sawLAN192 || !sawScopedDel {
 		t.Fatalf("expected LAN 192.168.0.0/16 route and interface-scoped delete, got: %+v", rPlan)
 	}
+
+	// Verify sanitizePreviousDNS never restores a stale tunnel Exit DNS IP back onto Wi-Fi.
+	td := BuildTeardownPlan(PersistedNativeState{
+		Platform:    "darwin",
+		TUNName:     "utun4",
+		TunnelIP:    "10.193.0.11",
+		DNSServer:   "10.193.0.1",
+		DNSModified: true,
+		Underlay: UnderlayInfo{
+			HardwarePort: "Wi-Fi",
+			PreviousDNS:  []string{"10.193.0.1"},
+		},
+	})
+	var sawEmptyRestore bool
+	for _, c := range td {
+		if c.Name == "networksetup" && strings.Join(c.Args, " ") == "-setdnsservers Wi-Fi Empty" {
+			sawEmptyRestore = true
+		}
+	}
+	if !sawEmptyRestore {
+		t.Fatalf("expected teardown to reset self-poisoned tunnel DNS back to Empty (DHCP), got: %+v", td)
+	}
 }

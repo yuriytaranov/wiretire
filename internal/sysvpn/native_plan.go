@@ -282,6 +282,33 @@ func BuildDNSPlan(platform, tunName, dnsServer string, underlay UnderlayInfo) ([
 	}
 }
 
+// sanitizePreviousDNS removes the VPN's own Exit DNS or tunnel /16 address from captured pre-VPN DNS
+// so disconnecting after an unclean restart or reinstall never leaves Wi-Fi pointed at a closed tunnel IP.
+func sanitizePreviousDNS(prev []string, vpnDNS, tunnelIP string) []string {
+	tunIP := net.ParseIP(strings.TrimSpace(tunnelIP)).To4()
+	dnsIP := net.ParseIP(strings.TrimSpace(vpnDNS)).To4()
+	var clean []string
+	for _, raw := range prev {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		ip := net.ParseIP(s).To4()
+		if ip != nil {
+			if dnsIP != nil && ip.Equal(dnsIP) {
+				continue
+			}
+			if tunIP != nil && ip[0] == 10 && tunIP[0] == 10 && ip[1] == tunIP[1] {
+				continue
+			}
+		} else if s == strings.TrimSpace(vpnDNS) {
+			continue
+		}
+		clean = append(clean, s)
+	}
+	return clean
+}
+
 // BuildTeardownPlan rolls back ONLY WireTire-owned routes, DNS overrides, and firewall rules.
 func BuildTeardownPlan(st PersistedNativeState) []CommandSpec {
 	var cmds []CommandSpec
@@ -310,10 +337,11 @@ func BuildTeardownPlan(st PersistedNativeState) []CommandSpec {
 		}
 		if st.DNSModified && st.Underlay.HardwarePort != "" {
 			dnsArgs := []string{"-setdnsservers", st.Underlay.HardwarePort}
-			if len(st.Underlay.PreviousDNS) == 0 {
+			restored := sanitizePreviousDNS(st.Underlay.PreviousDNS, st.DNSServer, st.TunnelIP)
+			if len(restored) == 0 {
 				dnsArgs = append(dnsArgs, "Empty")
 			} else {
-				dnsArgs = append(dnsArgs, st.Underlay.PreviousDNS...)
+				dnsArgs = append(dnsArgs, restored...)
 			}
 			cmds = append(cmds,
 				CommandSpec{Name: "networksetup", Args: dnsArgs, Ignore: true},
@@ -645,6 +673,7 @@ func (n *NativeController) ApplyDNS(ctx context.Context, req HelperRequest) (Hel
 	if err != nil {
 		return HelperStatus{}, err
 	}
+	n.state.Underlay.PreviousDNS = sanitizePreviousDNS(n.state.Underlay.PreviousDNS, req.DNSServer, n.state.TunnelIP)
 	n.state.DNSServer = req.DNSServer
 	n.state.DNSModified = true
 	n.state.Stage = StageDNSApplied
