@@ -68,9 +68,22 @@ type Engine struct {
 	ctrlObserved time.Time
 
 	// Cached last prepared profile between PrepareTunnel and StartTunnel
-	preparedProf *pb.GetPreparedProfileResponse
-	preparedKey  awg.Key
+	preparedProf        *pb.GetPreparedProfileResponse
+	preparedKey         awg.Key
+	preparedEntryNodeID string
+	knownNodeEndpoints  map[string][]string
+
+	// Strictly device-local UDP entry IP & entry-node reachability observations (never synced to server)
+	entryIPStatus        map[string]androidEntryIPRecord
+	entryNodeUnreachable map[string]time.Time
 }
+
+type androidEntryIPRecord struct {
+	usable    bool
+	checkedAt time.Time
+}
+
+const androidLocalEntryHealthTTL = 15 * time.Minute
 
 var (
 	defaultOnce   sync.Once
@@ -143,16 +156,19 @@ type JoinCompleteResult struct {
 }
 
 type NodeDTO struct {
-	NodeID         string   `json:"node_id"`
-	Label          string   `json:"label"`
-	Endpoints      []string `json:"endpoints"`
-	Enabled        bool     `json:"enabled"`
-	RaftVoter      bool     `json:"raft_voter"`
-	CanRelay       bool     `json:"can_relay"`
-	CanExit        bool     `json:"can_exit"`
-	CanController  bool     `json:"can_controller"`
-	ExitTunnelCIDR string   `json:"exit_tunnel_cidr,omitempty"`
-	ExitDNS        string   `json:"exit_dns,omitempty"`
+	NodeID           string   `json:"node_id"`
+	Label            string   `json:"label"`
+	Endpoints        []string `json:"endpoints"`
+	Enabled          bool     `json:"enabled"`
+	RaftVoter        bool     `json:"raft_voter"`
+	CanRelay         bool     `json:"can_relay"`
+	CanExit          bool     `json:"can_exit"`
+	CanController    bool     `json:"can_controller"`
+	ExitTunnelCIDR   string   `json:"exit_tunnel_cidr,omitempty"`
+	ExitDNS          string   `json:"exit_dns,omitempty"`
+	EntryUnreachable bool     `json:"entry_unreachable,omitempty"`
+	PreferredEntryIP string   `json:"preferred_entry_ip,omitempty"`
+	BlockedEntryIPs  []string `json:"blocked_entry_ips,omitempty"`
 }
 
 type RouteRevDTO struct {
@@ -614,18 +630,31 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 				snap.AllowedEntries = mergedHosts
 			}
 		}
+		e.mu.Lock()
+		if e.knownNodeEndpoints == nil {
+			e.knownNodeEndpoints = make(map[string][]string, len(gResp.GetNodes()))
+		}
 		for _, n := range gResp.GetNodes() {
+			e.knownNodeEndpoints[n.GetNodeId()] = append([]string(nil), n.GetEndpoints()...)
+		}
+		e.mu.Unlock()
+
+		for _, n := range gResp.GetNodes() {
+			unreach, prefIP, blockedIPs := e.localNodeEntryHealth(n.GetNodeId(), now)
 			snap.Nodes = append(snap.Nodes, NodeDTO{
-				NodeID:         n.GetNodeId(),
-				Label:          n.GetLabel(),
-				Endpoints:      append([]string(nil), n.GetEndpoints()...),
-				Enabled:        n.GetEnabled(),
-				RaftVoter:      n.GetRaftVoter(),
-				CanRelay:       n.GetCapabilities().GetRelay(),
-				CanExit:        n.GetCapabilities().GetExit() && n.GetAwgPublicKey() != "",
-				CanController:  n.GetCapabilities().GetController(),
-				ExitTunnelCIDR: n.GetExitTunnelCidr(),
-				ExitDNS:        n.GetExitDnsServer(),
+				NodeID:           n.GetNodeId(),
+				Label:            n.GetLabel(),
+				Endpoints:        append([]string(nil), n.GetEndpoints()...),
+				Enabled:          n.GetEnabled(),
+				RaftVoter:        n.GetRaftVoter(),
+				CanRelay:         n.GetCapabilities().GetRelay(),
+				CanExit:          n.GetCapabilities().GetExit() && n.GetAwgPublicKey() != "",
+				CanController:    n.GetCapabilities().GetController(),
+				ExitTunnelCIDR:   n.GetExitTunnelCidr(),
+				ExitDNS:          n.GetExitDnsServer(),
+				EntryUnreachable: unreach,
+				PreferredEntryIP: prefIP,
+				BlockedEntryIPs:  blockedIPs,
 			})
 		}
 		sort.Slice(snap.Nodes, func(i, j int) bool { return snap.Nodes[i].NodeID < snap.Nodes[j].NodeID })
@@ -949,8 +978,8 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
-	// Resolve route metadata (name, exit_id)
-	var routeName, exitID string
+	// Resolve route metadata (name, entryNodeID, exit_id) and cache node endpoints for multi-IP fallback
+	var routeName, entryNodeID, exitID string
 	if lr, lerr := pb.NewRoutesServiceClient(cc).ListRoutes(ctx, &pb.ListRoutesRequest{}); lerr == nil {
 		for _, r := range lr.GetRoutes() {
 			if r.GetRouteId() == routeID {
@@ -962,11 +991,28 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 				for _, rv := range r.GetRevisions() {
 					if rv.GetRevision() == targetRev {
 						exitID = rv.GetExitId()
+						if len(rv.GetRelays()) > 0 {
+							entryNodeID = rv.GetRelays()[0]
+						} else {
+							entryNodeID = rv.GetExitId()
+						}
 						break
 					}
 				}
 				break
 			}
+		}
+	}
+	if entryNodeID != "" {
+		if gr, gerr := pb.NewTopologyServiceClient(cc).GetGraph(ctx, &pb.GetGraphRequest{}); gerr == nil {
+			e.mu.Lock()
+			if e.knownNodeEndpoints == nil {
+				e.knownNodeEndpoints = make(map[string][]string, len(gr.GetNodes()))
+			}
+			for _, n := range gr.GetNodes() {
+				e.knownNodeEndpoints[n.GetNodeId()] = append([]string(nil), n.GetEndpoints()...)
+			}
+			e.mu.Unlock()
 		}
 	}
 
@@ -985,11 +1031,17 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 		return nil, errors.New("prepared profile returned empty entry_endpoint")
 	}
 
+	candidates := e.orderedEntryCandidates(entryNodeID, resp.GetEntryEndpoint())
+	if len(candidates) > 0 {
+		resp.EntryEndpoint = candidates[0]
+	}
+
 	_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), routeName, exitID, resp)
 
 	e.mu.Lock()
 	e.preparedProf = resp
 	e.preparedKey = privKey
+	e.preparedEntryNodeID = entryNodeID
 	e.tunRouteName = routeName
 	e.tunExitID = exitID
 	e.mu.Unlock()
@@ -1047,6 +1099,7 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 	e.mu.Lock()
 	profResp := e.preparedProf
 	privKey := e.preparedKey
+	entryNodeID := e.preparedEntryNodeID
 	routeName := e.tunRouteName
 	exitID := e.tunExitID
 	pfn := e.protectFn
@@ -1059,15 +1112,22 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 		e.mu.Lock()
 		profResp = e.preparedProf
 		privKey = e.preparedKey
+		entryNodeID = e.preparedEntryNodeID
 		routeName = e.tunRouteName
 		exitID = e.tunExitID
 		e.mu.Unlock()
+	}
+
+	candidates := e.orderedEntryCandidates(entryNodeID, profResp.GetEntryEndpoint())
+	if len(candidates) > 0 {
+		profResp.EntryEndpoint = candidates[0]
 	}
 
 	tunCfg, err := buildAWGConfig(routeID, privKey, profResp)
 	if err != nil {
 		return nil, err
 	}
+	exitPubKey := tunCfg.Peers[0].PublicKey
 	udpBind := newProtectedUDPBind(pfn)
 	tunCfg.CustomBind = udpBind
 
@@ -1077,29 +1137,51 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 	}
 
 	// Verify genuine end-to-end AmneziaWG cryptographic handshake with the Exit through the
-	// entire relay chain (PersistentKeepalive=25 initiates handshake immediately on Up()).
-	// This works uniformly across Android ALL, INCLUDE, and EXCLUDE per-app VPN policies
-	// without depending on Android netd routing the VPN app's own UID back into tun0.
-	hsDeadline := time.Now().Add(6 * time.Second)
+	// entire relay chain (PersistentKeepalive=25 initiates handshake immediately on Up()),
+	// rotating across alternative registered IPs of the SAME entry node if UDP is blocked on one IP.
 	var hsOK bool
-	for time.Now().Before(hsDeadline) {
-		hsSec, _, _, herr := awgTun.HandshakeStatus()
-		if herr == nil && hsSec > 0 {
-			hsOK = true
+	activeEntryEP := profResp.GetEntryEndpoint()
+	for candIdx, candEP := range candidates {
+		activeEntryEP = candEP
+		if candIdx > 0 {
+			_ = awgTun.UpdatePeer(awg.PeerConfig{
+				PublicKey:           exitPubKey,
+				Endpoint:            candEP,
+				AllowedIPs:          []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+				PersistentKeepalive: 25,
+			})
+		}
+		waitDur := 6 * time.Second
+		if len(candidates) > 1 && candIdx+1 < len(candidates) {
+			waitDur = 2800 * time.Millisecond
+		}
+		hsDeadline := time.Now().Add(waitDur)
+		for time.Now().Before(hsDeadline) {
+			hsSec, _, _, herr := awgTun.HandshakeStatus()
+			if herr == nil && hsSec > 0 {
+				hsOK = true
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if hsOK {
+			e.recordAndroidEntryCandidateResult(entryNodeID, candEP, true)
+			profResp.EntryEndpoint = candEP
 			break
 		}
-		time.Sleep(150 * time.Millisecond)
+		e.recordAndroidEntryCandidateResult(entryNodeID, candEP, false)
 	}
 	if !hsOK {
+		e.recordAndroidEntryNodeAllFailed(entryNodeID)
 		_ = awgTun.Close()
 		e.mu.Lock()
 		e.tunState = "error"
 		e.tunRouteID = routeID
 		e.tunRouteName = routeName
 		e.tunRevision = profResp.GetRevision()
-		e.tunEntryEP = profResp.GetEntryEndpoint()
+		e.tunEntryEP = activeEntryEP
 		e.tunExitID = exitID
-		e.tunLastErr = fmt.Sprintf("AmneziaWG handshake with exit %s via %s timed out", exitID, profResp.GetEntryEndpoint())
+		e.tunLastErr = fmt.Sprintf("AmneziaWG handshake with exit %s via %s timed out", exitID, activeEntryEP)
 		e.tunErrReason = string(model.ReasonExitUnreachable)
 		e.tunObserved = time.Now().UTC()
 		dto := e.tunnelDTOLocked()
@@ -1277,12 +1359,157 @@ func (e *Engine) StopTunnel(reason string) {
 func (e *Engine) NotifyNetworkChanged() error {
 	e.resetConn()
 	e.mu.Lock()
+	clear(e.entryIPStatus)
+	clear(e.entryNodeUnreachable)
 	bind := e.udpBind
 	e.mu.Unlock()
 	if bind != nil {
 		return bind.Rebind()
 	}
 	return nil
+}
+
+func (e *Engine) orderedEntryCandidates(entryNodeID, primaryEntryEP string) []string {
+	primaryEntryEP = strings.TrimSpace(primaryEntryEP)
+	primaryHost, portStr, err := net.SplitHostPort(primaryEntryEP)
+	if err != nil || portStr == "" {
+		return []string{primaryEntryEP}
+	}
+	now := time.Now().UTC()
+	e.mu.Lock()
+	var nodeEPs []string
+	if entryNodeID != "" && e.knownNodeEndpoints != nil {
+		nodeEPs = append([]string(nil), e.knownNodeEndpoints[entryNodeID]...)
+	}
+	allowed := append([]string(nil), e.allowedEntries...)
+	ipMap := make(map[string]androidEntryIPRecord, len(e.entryIPStatus))
+	for k, v := range e.entryIPStatus {
+		ipMap[k] = v
+	}
+	e.mu.Unlock()
+
+	extractIP := func(raw string) string {
+		h := strings.TrimSpace(raw)
+		if sh, _, serr := net.SplitHostPort(h); serr == nil {
+			h = sh
+		}
+		h = strings.Trim(h, "[]")
+		if addr, perr := netip.ParseAddr(h); perr == nil && addr.IsValid() && !addr.IsUnspecified() {
+			return addr.Unmap().String()
+		}
+		return ""
+	}
+
+	var hosts []string
+	seen := make(map[string]bool)
+	addHost := func(ipStr string) {
+		if ipStr == "" || seen[ipStr] {
+			return
+		}
+		if len(allowed) > 0 {
+			ok := false
+			for _, a := range allowed {
+				ah := extractIP(a)
+				if ah == ipStr || strings.EqualFold(strings.TrimSpace(a), ipStr) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return
+			}
+		}
+		seen[ipStr] = true
+		hosts = append(hosts, ipStr)
+	}
+
+	addHost(extractIP(primaryHost))
+	for _, ep := range nodeEPs {
+		addHost(extractIP(ep))
+	}
+	if len(hosts) == 0 {
+		return []string{primaryEntryEP}
+	}
+
+	var pref, untried, blocked []string
+	for _, h := range hosts {
+		rec, ok := ipMap[entryNodeID+"|"+h]
+		if !ok || now.Sub(rec.checkedAt) > androidLocalEntryHealthTTL {
+			untried = append(untried, net.JoinHostPort(h, portStr))
+		} else if rec.usable {
+			pref = append(pref, net.JoinHostPort(h, portStr))
+		} else {
+			blocked = append(blocked, net.JoinHostPort(h, portStr))
+		}
+	}
+	out := make([]string, 0, len(hosts))
+	out = append(out, pref...)
+	out = append(out, untried...)
+	out = append(out, blocked...)
+	return out
+}
+
+func (e *Engine) recordAndroidEntryCandidateResult(entryNodeID, endpoint string, usable bool) {
+	if entryNodeID == "" {
+		return
+	}
+	h := strings.TrimSpace(endpoint)
+	if sh, _, err := net.SplitHostPort(h); err == nil {
+		h = sh
+	}
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return
+	}
+	now := time.Now().UTC()
+	e.mu.Lock()
+	if e.entryIPStatus == nil {
+		e.entryIPStatus = make(map[string]androidEntryIPRecord)
+	}
+	e.entryIPStatus[entryNodeID+"|"+h] = androidEntryIPRecord{usable: usable, checkedAt: now}
+	if usable && e.entryNodeUnreachable != nil {
+		delete(e.entryNodeUnreachable, entryNodeID)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) recordAndroidEntryNodeAllFailed(entryNodeID string) {
+	if entryNodeID == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.entryNodeUnreachable == nil {
+		e.entryNodeUnreachable = make(map[string]time.Time)
+	}
+	e.entryNodeUnreachable[entryNodeID] = time.Now().UTC()
+	e.mu.Unlock()
+}
+
+func (e *Engine) localNodeEntryHealth(nodeID string, now time.Time) (bool, string, []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var unreach bool
+	if ts, ok := e.entryNodeUnreachable[nodeID]; ok && now.Sub(ts) <= androidLocalEntryHealthTTL {
+		unreach = true
+	}
+	var pref string
+	var blocked []string
+	prefix := nodeID + "|"
+	for k, rec := range e.entryIPStatus {
+		if !strings.HasPrefix(k, prefix) || now.Sub(rec.checkedAt) > androidLocalEntryHealthTTL {
+			continue
+		}
+		ip := strings.TrimPrefix(k, prefix)
+		if rec.usable {
+			if pref == "" {
+				pref = ip
+			}
+		} else {
+			blocked = append(blocked, ip)
+		}
+	}
+	sort.Strings(blocked)
+	return unreach, pref, blocked
 }
 
 // --- Route Diagnostics, Editing & Owner Operations ---

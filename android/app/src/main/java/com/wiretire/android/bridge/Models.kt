@@ -43,7 +43,8 @@ data class NodeItem(
     val canExit: Boolean,
     val canController: Boolean,
     val exitTunnelCidr: String,
-    val exitDns: String
+    val exitDns: String,
+    val entryUnreachable: Boolean = false
 )
 
 data class RouteRevisionItem(
@@ -271,7 +272,8 @@ internal fun parseStateSnapshot(o: JSONObject): CoreStateSnapshot {
                 canExit = n.optBoolean("can_exit", false),
                 canController = n.optBoolean("can_controller", true),
                 exitTunnelCidr = n.optString("exit_tunnel_cidr"),
-                exitDns = n.optString("exit_dns")
+                exitDns = n.optString("exit_dns"),
+                entryUnreachable = n.optBoolean("entry_unreachable", false)
             )
         }
     }

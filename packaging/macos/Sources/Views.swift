@@ -309,6 +309,10 @@ private struct PrimaryVPNHeroRowView: View {
         if route.isSocksConnected {
             return ("Основной VPN отключён · активен SOCKS5 :\(route.socks_port ?? 23480)", .cyan)
         }
+        let entryID = store.routeEntryNodeID(route)
+        if store.isNodeEntryUnreachable(entryID) {
+            return ("Недоступна для входа · \(store.nodeDisplayName(entryID))", .red)
+        }
         return ("Весь трафик macOS · отключено", .secondary)
     }
 
@@ -406,6 +410,10 @@ private struct RouteRowView: View {
             let port = route.socks_port ?? 23480
             let suffix = route.hasNewerPublishedRevision ? " · доступна новая версия" : ""
             return ("SOCKS5 · 127.0.0.1:\(port)\(suffix)", route.hasNewerPublishedRevision ? .orange : .cyan)
+        }
+        let entryID = store.routeEntryNodeID(route)
+        if store.isNodeEntryUnreachable(entryID) {
+            return ("Недоступна для входа · \(store.nodeDisplayName(entryID))", .red)
         }
         if route.autostart {
             let modeLabel = route.autostart_mode == "system"
@@ -850,16 +858,18 @@ private struct RouteEditorView: View {
                             store.setDraftEntry(n.node_id)
                         } label: {
                             HStack {
-                                Text(n.displayName)
+                                Text(n.entry_unreachable == true ? "\(n.displayName) (недоступна для входа)" : n.displayName)
                                 if store.draft.entryID == n.node_id { Image(systemName: "checkmark") }
                             }
                         }
                     }
                 } label: {
+                    let effectiveEntryID = store.draft.entryID.isEmpty ? store.draft.exitID : store.draft.entryID
+                    let entrySuffix = store.isNodeEntryUnreachable(effectiveEntryID) ? " · Недоступна для входа" : ""
                     TimelineRowLabel(
                         icon: "circle",
                         role: "Вход",
-                        title: store.draft.entryID.isEmpty ? "Прямой вход на выход" : store.nodeDisplayName(store.draft.entryID),
+                        title: (store.draft.entryID.isEmpty ? "Прямой вход на выход" : store.nodeDisplayName(store.draft.entryID)) + entrySuffix,
                         isExit: false
                     )
                 }

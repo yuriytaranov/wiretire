@@ -255,9 +255,11 @@ internal fun RouteEditorScreen(
                         val pinStyle = if (idx == 0) TimelinePinStyle.ENTRY else TimelinePinStyle.MID
                         val isDragging = draggingNodeId == relayId
                         val canDrag = fullPath.size >= 2
+                        val baseNodeLabel = RouteEditorLogic.nodeDisplayName(relayId, nodesById)
+                        val entryWarn = idx == 0 && (nodesById[relayId]?.entryUnreachable == true)
                         EditorNodeRow(
                             roleLabel = roleLabel,
-                            nodeLabel = RouteEditorLogic.nodeDisplayName(relayId, nodesById),
+                            nodeLabel = if (entryWarn) "$baseNodeLabel · Недоступна для входа" else baseNodeLabel,
                             pinStyle = pinStyle,
                             isDragging = isDragging,
                             dragOffsetY = if (isDragging) dragOffsetY else 0f,
@@ -348,7 +350,12 @@ internal fun RouteEditorScreen(
 
                 // 3. Exit node (labeled "Вход / Выход" when it is the only node, "Выход" when relays exist)
                 val exitId = draft.exitId
-                val exitLabel = exitId?.let { RouteEditorLogic.nodeDisplayName(it, nodesById) }
+                val exitBaseLabel = exitId?.let { RouteEditorLogic.nodeDisplayName(it, nodesById) }
+                val exitLabel = if (isSingleNode && exitId != null && exitBaseLabel != null && (nodesById[exitId]?.entryUnreachable == true)) {
+                    "$exitBaseLabel · Недоступна для входа"
+                } else {
+                    exitBaseLabel
+                }
                 key(if (exitId != null) "node:$exitId" else "exit_placeholder") {
                     val isDragging = exitId != null && draggingNodeId == exitId
                     val canDragExit = exitId != null && fullPath.size >= 2
@@ -451,7 +458,15 @@ internal fun RouteEditorScreen(
                     candidates.forEachIndexed { idx, opt ->
                         if (idx > 0) PanelDivider()
                         val displayName = opt.node.label.ifBlank { opt.node.nodeId }
-                        val (subText, subColor) = formatCandidateDirections(opt, nodesById)
+                        val isEntrySlot = (target.kind == PickerTargetKind.RELAY_REPLACE && target.relayIndex == 0) ||
+                            (target.kind == PickerTargetKind.EXIT && draft.relays.isEmpty()) ||
+                            (target.kind == PickerTargetKind.RELAY_INSERT && draft.relays.isEmpty())
+                        val (baseSubText, baseSubColor) = formatCandidateDirections(opt, nodesById)
+                        val (subText, subColor) = if (isEntrySlot && opt.node.entryUnreachable) {
+                            "Недоступна для входа с текущей сети" to WtErrCoral
+                        } else {
+                            baseSubText to baseSubColor
+                        }
                         PanelActionRow(
                             title = displayName,
                             subtitle = subText,

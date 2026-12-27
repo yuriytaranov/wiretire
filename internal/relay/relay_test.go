@@ -431,3 +431,68 @@ func TestTwoRealAWGClientsThroughTwoRelaysNetstack(t *testing.T) {
 		t.Fatal("route did not recover after restarting relay 2")
 	}
 }
+
+func TestWildcardRelayPreservesReplySourceIP(t *testing.T) {
+	// Echo UDP upstream on 127.0.0.1:ephemeral
+	up, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, rerr := up.ReadFromUDP(buf)
+			if rerr != nil {
+				return
+			}
+			_, _ = up.WriteToUDP(buf[:n], addr)
+		}
+	}()
+
+	// Wildcard relay on 0.0.0.0:0 (dual-stack *:port on Linux)
+	rel, err := Start(Config{
+		ListenAddr:  "0.0.0.0:0",
+		NextAddr:    up.LocalAddr().String(),
+		IdleTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel.Close()
+	port := rel.ListenAddr().Port()
+
+	// Test primary loopback 127.0.0.1 and, if routable (Linux lo covers 127.0.0.0/8), secondary alias 127.0.0.2!
+	targets := []string{"127.0.0.1"}
+	if probeLn, perr := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 0}); perr == nil {
+		_ = probeLn.Close()
+		targets = append(targets, "127.0.0.2")
+	}
+
+	for _, targetIP := range targets {
+		cli, cerr := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		dst := netip.MustParseAddrPort(fmt.Sprintf("%s:%d", targetIP, port))
+		msg := []byte("ping-" + targetIP)
+		if _, werr := cli.WriteToUDPAddrPort(msg, dst); werr != nil {
+			_ = cli.Close()
+			t.Fatalf("write to %s: %v", dst, werr)
+		}
+		_ = cli.SetReadDeadline(time.Now().Add(2 * time.Second))
+		rbuf := make([]byte, 256)
+		n, replyFrom, rerr := cli.ReadFromUDPAddrPort(rbuf)
+		_ = cli.Close()
+		if rerr != nil {
+			t.Fatalf("read reply from %s: %v", dst, rerr)
+		}
+		if string(rbuf[:n]) != string(msg) {
+			t.Fatalf("payload mismatch: got %q want %q", rbuf[:n], msg)
+		}
+		gotSrcIP := replyFrom.Addr().Unmap().String()
+		if gotSrcIP != targetIP {
+			t.Fatalf("wildcard relay replied from wrong source IP: sent to %s, got reply from %s", targetIP, gotSrcIP)
+		}
+	}
+}

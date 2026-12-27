@@ -109,33 +109,42 @@ type RouteSessionSnapshot struct {
 	RetryCount            int           `json:"retry_count,omitempty"`
 }
 
+// LocalEntryNodeHealth captures strictly device-local UDP entry reachability for a node
+// on the client's current ISP/network (NEVER synced to Raft or other users).
+type LocalEntryNodeHealth struct {
+	EntryUnreachable bool     `json:"entry_unreachable,omitempty"`
+	PreferredEntryIP string   `json:"preferred_entry_ip,omitempty"`
+	BlockedEntryIPs  []string `json:"blocked_entry_ips,omitempty"`
+}
+
 // CoreSnapshot is the full device-level status snapshot returned by status --json and WatchState.
 // It NEVER includes private keys, tokens, CA material, or raw UAPI configs.
 type CoreSnapshot struct {
-	DeviceID             string                   `json:"device_id"`
-	UserID               string                   `json:"user_id"`
-	NetworkID            string                   `json:"network_id"`
-	RunID                string                   `json:"run_id,omitempty"`
-	ControlEndpoint      string                   `json:"control_endpoint"`
-	AllowedRemoteEntries []string                 `json:"allowed_remote_entries,omitempty"`
-	ControlState         ControlState             `json:"control_state"`
-	ControlObservedAt    time.Time                `json:"control_observed_at"`
-	ControlLastError     string                   `json:"control_last_error,omitempty"`
-	ConfigRevision       uint64                   `json:"config_revision"`
-	ObservedAt           time.Time                `json:"observed_at"`
-	PrimarySystemRouteID string                   `json:"primary_system_route_id,omitempty"`
-	SystemVPNRouteID     string                   `json:"system_vpn_route_id,omitempty"`
-	KillSwitchActive     bool                     `json:"kill_switch_active"`
-	TrafficBlocked       bool                     `json:"traffic_blocked"`
-	BlockReason          string                   `json:"block_reason,omitempty"`
-	ProtectionBoundary   sysvpn.Stage             `json:"protection_boundary,omitempty"`
-	UnderlayInterface    string                   `json:"underlay_interface,omitempty"`
-	HelperPID            int                      `json:"helper_pid,omitempty"`
-	ServiceExceptions    []string                 `json:"service_exceptions,omitempty"`
-	ProtectionEvents     []sysvpn.ProtectionEvent `json:"protection_events,omitempty"`
-	HumanSummary         string                   `json:"human_summary,omitempty"`
-	Routes               []RouteSessionSnapshot   `json:"routes"`
-	AndroidPolicy        *model.AndroidPolicy     `json:"android_policy,omitempty"`
+	DeviceID             string                          `json:"device_id"`
+	UserID               string                          `json:"user_id"`
+	NetworkID            string                          `json:"network_id"`
+	RunID                string                          `json:"run_id,omitempty"`
+	ControlEndpoint      string                          `json:"control_endpoint"`
+	AllowedRemoteEntries []string                        `json:"allowed_remote_entries,omitempty"`
+	ControlState         ControlState                    `json:"control_state"`
+	ControlObservedAt    time.Time                       `json:"control_observed_at"`
+	ControlLastError     string                          `json:"control_last_error,omitempty"`
+	ConfigRevision       uint64                          `json:"config_revision"`
+	ObservedAt           time.Time                       `json:"observed_at"`
+	PrimarySystemRouteID string                          `json:"primary_system_route_id,omitempty"`
+	SystemVPNRouteID     string                          `json:"system_vpn_route_id,omitempty"`
+	KillSwitchActive     bool                            `json:"kill_switch_active"`
+	TrafficBlocked       bool                            `json:"traffic_blocked"`
+	BlockReason          string                          `json:"block_reason,omitempty"`
+	ProtectionBoundary   sysvpn.Stage                    `json:"protection_boundary,omitempty"`
+	UnderlayInterface    string                          `json:"underlay_interface,omitempty"`
+	HelperPID            int                             `json:"helper_pid,omitempty"`
+	ServiceExceptions    []string                        `json:"service_exceptions,omitempty"`
+	ProtectionEvents     []sysvpn.ProtectionEvent        `json:"protection_events,omitempty"`
+	LocalEntryHealth     map[string]LocalEntryNodeHealth `json:"local_entry_health,omitempty"`
+	HumanSummary         string                          `json:"human_summary,omitempty"`
+	Routes               []RouteSessionSnapshot          `json:"routes"`
+	AndroidPolicy        *model.AndroidPolicy            `json:"android_policy,omitempty"`
 }
 
 // ConnectRequest specifies how to start a route on this device.

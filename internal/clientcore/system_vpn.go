@@ -341,6 +341,10 @@ func (c *Core) underlayWatchLoop() {
 			if newIface != "" && prev != "" && newIface != prev {
 				c.logger.Info("underlay interface switched; rebinding WireTire transport sockets",
 					"from", prev, "to", newIface, "marked_binds", len(binds))
+				c.mu.Lock()
+				clear(c.entryIPHealth)
+				clear(c.entryNodeHealth)
+				c.mu.Unlock()
 				c.resetConn()
 				for _, mb := range binds {
 					if rerr := mb.Rebind(); rerr != nil {
@@ -363,7 +367,7 @@ func (c *Core) maybeInjectDaemonCrash(stage string) {
 	}
 }
 
-func (c *Core) allowedEntriesForHelper(extraEndpoint string) []string {
+func (c *Core) allowedEntriesForHelper(extraEndpoints ...string) []string {
 	c.mu.RLock()
 	strictAllowed := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
 	ctrlEP := c.endpoint
@@ -388,7 +392,7 @@ func (c *Core) allowedEntriesForHelper(extraEndpoint string) []string {
 	seen := make(map[string]bool)
 	var out []string
 	addCandidate := func(raw string) {
-		if len(out) >= 8 {
+		if len(out) >= 16 {
 			return
 		}
 		ipStr := extractIPv4(raw)
@@ -403,14 +407,19 @@ func (c *Core) allowedEntriesForHelper(extraEndpoint string) []string {
 			addCandidate(a)
 		}
 	} else {
-		addCandidate(extraEndpoint)
+		for _, extra := range extraEndpoints {
+			addCandidate(extra)
+		}
 		addCandidate(ctrlEP)
 		for _, ep := range profEPs {
 			addCandidate(ep)
 		}
 		// Last-resort DNS resolution only when profile contained solely hostnames and zero IPv4 literals.
 		if len(out) == 0 {
-			for _, candidate := range append([]string{extraEndpoint, ctrlEP}, profEPs...) {
+			allCands := append([]string(nil), extraEndpoints...)
+			allCands = append(allCands, ctrlEP)
+			allCands = append(allCands, profEPs...)
+			for _, candidate := range allCands {
 				host := strings.TrimSpace(candidate)
 				if h, _, err := net.SplitHostPort(host); err == nil {
 					host = h
@@ -608,15 +617,19 @@ func (c *Core) systemSessionSupervisor(
 			continue
 		}
 
-		if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowedEntries) {
+		entryNodeID, entryCandidates := c.candidateEntryEndpoints(routeID, profResp.GetRevision(), profResp.GetEntryEndpoint(), allowedEntries)
+		if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowedEntries) && (len(entryCandidates) == 0 || !isAllowedRemoteEndpoint(entryCandidates[0], allowedEntries)) {
 			msg := fmt.Sprintf("entry endpoint %q is blocked by allowed_remote_entries %v", profResp.GetEntryEndpoint(), allowedEntries)
 			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonInvalidRouteGraph, "entry_blocked", msg, true, true)
 			signalFirst()
 			return
 		}
+		if len(entryCandidates) > 0 {
+			profResp.EntryEndpoint = entryCandidates[0]
+		}
 
-		// Ensure the route's actual AWG entry IPv4 is also pinned to the physical gateway before 0.0.0.0/1 TUN routes apply.
-		withRouteEntry := c.allowedEntriesForHelper(profResp.GetEntryEndpoint())
+		// Ensure ALL candidate entry IPv4s of the pinned entry node are pinned to the physical gateway before 0.0.0.0/1 TUN routes apply.
+		withRouteEntry := c.allowedEntriesForHelper(entryCandidates...)
 		if len(withRouteEntry) > 0 && strings.Join(withRouteEntry, ",") != strings.Join(helperEntries, ",") {
 			ks2Ctx, ks2Cancel := context.WithTimeout(ctx, 4*time.Second)
 			if ks2St, ks2Err := c.sysHelper.PrepareKillSwitch(ks2Ctx, sysvpn.HelperRequest{
@@ -642,6 +655,7 @@ func (c *Core) systemSessionSupervisor(
 			signalFirst()
 			return
 		}
+		exitPubKey := tunCfg.Peers[0].PublicKey
 		markedBind := c.newMarkedUDPBindForEntry(profResp.GetEntryEndpoint())
 		tunCfg.CustomBind = markedBind
 
@@ -775,11 +789,35 @@ func (c *Core) systemSessionSupervisor(
 			return
 		}
 
-		// Step 6: Verify BOTH real DNS and data transfer over wt0 BEFORE marking connected!
-		verCtx, verCancel := context.WithTimeout(ctx, 8*time.Second)
-		egressIP, verErr := sysHandle.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
-		verCancel()
+		// Step 6: Verify BOTH real DNS and data transfer over wt0 BEFORE marking connected,
+		// trying alternative registered IPs of the SAME entry node live in-place if one IP is UDP-blocked!
+		var egressIP string
+		var verErr error
+		for candIdx, candEP := range entryCandidates {
+			if candIdx > 0 {
+				_ = sysHandle.UpdateEntryEndpoint(exitPubKey, candEP)
+				profResp.EntryEndpoint = candEP
+				c.mu.Lock()
+				if cur := c.sessions[routeID]; cur != nil && cur.generation == gen {
+					cur.entryEndpoint = candEP
+				}
+				c.mu.Unlock()
+			}
+			tryTimeout := 7 * time.Second
+			if len(entryCandidates) > 1 && candIdx+1 < len(entryCandidates) {
+				tryTimeout = 3200 * time.Millisecond
+			}
+			verCtx, verCancel := context.WithTimeout(ctx, tryTimeout)
+			egressIP, verErr = sysHandle.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
+			verCancel()
+			if verErr == nil {
+				c.recordEntryCandidateSuccess(entryNodeID, candEP)
+				break
+			}
+			c.recordEntryCandidateFailure(entryNodeID, candEP)
+		}
 		if verErr != nil {
+			c.recordEntryNodeAllFailed(entryNodeID)
 			_ = sysHandle.Close()
 			c.clearSessionTunnel(routeID, gen, sysHandle)
 			blockReason := "exit_unreachable"

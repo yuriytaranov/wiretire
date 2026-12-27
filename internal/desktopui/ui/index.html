@@ -852,6 +852,17 @@ function nodeLabel(nodeId) {
   return (n && n.label) ? n.label : nodeId;
 }
 
+function isNodeEntryUnreachable(nodeId) {
+  if (!nodeId) return false;
+  const n = (appState?.nodes || []).find(x => x.node_id === nodeId);
+  return Boolean(n && n.entry_unreachable);
+}
+
+function routeEntryNodeId(r) {
+  if (Array.isArray(r.relays) && r.relays.length > 0 && r.relays[0]) return r.relays[0];
+  return r.exit_id || "";
+}
+
 function getPrefMode(r) {
   try {
     const saved = localStorage.getItem("wt_mode_" + r.route_id);
@@ -1749,6 +1760,9 @@ function renderRoutesScreen(st) {
       } else if (isConnected && isSocks) {
         subText = `SOCKS5 · 127.0.0.1:${r.socks_port || 23480}` + (hasUpdate ? " · есть обновления" : "");
         subCls = hasUpdate ? "route-sub amber" : "route-sub cyan";
+      } else if (isNodeEntryUnreachable(routeEntryNodeId(r))) {
+        subText = `Недоступна для входа · ${nodeLabel(routeEntryNodeId(r))}`;
+        subCls = "route-sub coral";
       } else if (r.autostart) {
         const am = r.autostart_mode === "system" ? "Основной VPN" : `SOCKS5 :${r.socks_port || 23480}`;
         subText = `Автозапуск · ${am}`;
@@ -1794,7 +1808,9 @@ function renderRoutesScreen(st) {
 
 // 3. Route Editor Screen (1:1 Android ui-03-editor-before.png vertical timeline)
 function renderEditorScreen(st) {
-  const entryTitle = draft.entry ? nodeLabel(draft.entry) : "Прямой вход на выход";
+  const effectiveEntryId = draft.entry || draft.exit_id || "";
+  const entryWarnSuffix = isNodeEntryUnreachable(effectiveEntryId) ? " · Недоступна для входа" : "";
+  const entryTitle = (draft.entry ? nodeLabel(draft.entry) : "Прямой вход на выход") + entryWarnSuffix;
   const exitTitle = draft.exit_id ? nodeLabel(draft.exit_id) : "Выберите выход";
 
   const isObsHealthy = (v) => v === "available" || v === "ok";

@@ -157,8 +157,10 @@ type Core struct {
 	sessions      map[string]*routeSession
 	sysGen        uint64
 	helperStatus  sysvpn.HelperStatus
-	underlayIface string
-	closed        bool
+	underlayIface   string
+	entryIPHealth   map[string]entryIPRecord
+	entryNodeHealth map[string]entryNodeRecord
+	closed          bool
 
 	ccMu sync.Mutex
 	cc   *grpc.ClientConn
@@ -1379,11 +1381,15 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 		}
 
 		// Enforce M07.4 allowed_remote_entries BEFORE dialing AWG UDP entry!
-		if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowedEntries) {
+		entryNodeID, entryCandidates := c.candidateEntryEndpoints(routeID, profResp.GetRevision(), profResp.GetEntryEndpoint(), allowedEntries)
+		if !isAllowedRemoteEndpoint(profResp.GetEntryEndpoint(), allowedEntries) && (len(entryCandidates) == 0 || !isAllowedRemoteEndpoint(entryCandidates[0], allowedEntries)) {
 			msg := fmt.Sprintf("entry endpoint %q is blocked by allowed_remote_entries %v", profResp.GetEntryEndpoint(), allowedEntries)
 			c.recordSessionFailure(routeID, gen, VPNError, model.ReasonInvalidRouteGraph, msg, true)
 			signalFirst()
 			return
+		}
+		if len(entryCandidates) > 0 {
+			profResp.EntryEndpoint = entryCandidates[0]
 		}
 
 		// Step 2: Start isolated userspace netstack AWG tunnel.
@@ -1395,6 +1401,7 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 			signalFirst()
 			return
 		}
+		exitPubKey := tunCfg.Peers[0].PublicKey
 		var mb *awg.MarkedUDPBind
 		if c.sysHelper != nil {
 			mb = c.newMarkedUDPBindForEntry(profResp.GetEntryEndpoint())
@@ -1424,12 +1431,38 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 			return
 		}
 
-		// Step 3: Verify real end-to-end AWG path inside tunnel BEFORE marking connected!
-		verCtx, verCancel := context.WithTimeout(ctx, 4*time.Second)
-		egressIP, verErr := tun.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
-		verCancel()
+		// Step 3: Verify real end-to-end AWG path inside tunnel BEFORE marking connected,
+		// cycling through alternative registered IPs of the SAME entry node if UDP is blocked on one IP.
+		var egressIP string
+		var verErr error
+		for candIdx, candEP := range entryCandidates {
+			if candIdx > 0 {
+				if updater, ok := tun.(peerEndpointUpdater); ok {
+					_ = updater.UpdateEntryEndpoint(exitPubKey, candEP)
+				}
+				profResp.EntryEndpoint = candEP
+				c.mu.Lock()
+				if cur := c.sessions[routeID]; cur != nil && cur.generation == gen {
+					cur.entryEndpoint = candEP
+				}
+				c.mu.Unlock()
+			}
+			tryTimeout := 4 * time.Second
+			if len(entryCandidates) > 1 && candIdx+1 < len(entryCandidates) {
+				tryTimeout = 2800 * time.Millisecond
+			}
+			verCtx, verCancel := context.WithTimeout(ctx, tryTimeout)
+			egressIP, verErr = tun.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
+			verCancel()
+			if verErr == nil {
+				c.recordEntryCandidateSuccess(entryNodeID, candEP)
+				break
+			}
+			c.recordEntryCandidateFailure(entryNodeID, candEP)
+		}
 
 		if verErr != nil {
+			c.recordEntryNodeAllFailed(entryNodeID)
 			_ = tun.Close()
 			c.clearSessionTunnel(routeID, gen, tun)
 			c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
@@ -1897,6 +1930,7 @@ func (c *Core) buildSnapshotLocked() CoreSnapshot {
 		HelperPID:            c.helperStatus.HelperPID,
 		ServiceExceptions:    append([]string(nil), c.helperStatus.ServiceExceptions...),
 		ProtectionEvents:     append([]sysvpn.ProtectionEvent(nil), c.helperStatus.Events...),
+		LocalEntryHealth:     c.buildLocalEntryHealthMapLocked(),
 		HumanSummary:         overallSummary,
 		Routes:               routes,
 		AndroidPolicy:        ap,

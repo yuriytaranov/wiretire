@@ -696,7 +696,10 @@ private fun RoutesScreen(
             core.tunnel.state == "retrying" ||
                 core.tunnel.lastErrorCode == "EXIT_UNREACHABLE"
             )
-        val isBroken = brokenHop != null || activeTunnelFailing
+        val dispRevObj = route.revisions.firstOrNull { it.revision == displayRev } ?: route.activeOrLatest()
+        val entryNodeId = dispRevObj?.let { it.relays.firstOrNull() ?: it.exitId }.orEmpty()
+        val entryNodeBlocked = !isActive && entryNodeId.isNotEmpty() && (nodesById[entryNodeId]?.entryUnreachable == true)
+        val isBroken = brokenHop != null || activeTunnelFailing || entryNodeBlocked
         val hasNewerPublished = isActive && route.activeRevision > vpn.revision
 
         val subLine: String? = when {
@@ -708,6 +711,7 @@ private fun RoutesScreen(
                 "Нет связи · $fromName → $toName"
             }
             activeTunnelFailing -> "Нет связи"
+            entryNodeBlocked -> "Недоступна для входа · ${RouteEditorLogic.nodeDisplayName(entryNodeId, nodesById)}"
             hasNewerPublished -> "Есть изменения"
             else -> null
         }

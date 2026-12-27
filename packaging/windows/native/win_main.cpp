@@ -448,6 +448,22 @@ private:
         return nodeId;
     }
 
+    bool IsNodeEntryUnreachable(const JVal& st, const std::string& nodeId) const {
+        if (nodeId.empty()) return false;
+        for (const auto& n : st.list("nodes")) {
+            if (n.str("node_id") == nodeId) {
+                return n.boolean("entry_unreachable");
+            }
+        }
+        return false;
+    }
+
+    std::string RouteEntryNodeId(const JVal& r) const {
+        const auto& rels = r.list("relays");
+        if (!rels.empty() && !rels[0].s.empty()) return rels[0].s;
+        return r.str("exit_id");
+    }
+
     int EffectiveSocksPort(const JVal& st, const JVal& route) const {
         int p = static_cast<int>(route.i64("socks_port", 0));
         if (p > 0) return p;
@@ -1161,6 +1177,9 @@ private:
             } else if (pSysConn) {
                 pSub = L"Весь трафик Windows защищён";
                 pCol = HexColor(0x60E1B8);
+            } else if (IsNodeEntryUnreachable(st, RouteEntryNodeId(*prim))) {
+                pSub = L"Недоступна для входа · " + Utf8ToWide(NodeLabel(st, RouteEntryNodeId(*prim)));
+                pCol = HexColor(0xFFAAA4);
             } else if (!st.boolean("can_system_vpn")) {
                 pSub = L"Отключено · требуется системная служба";
             } else if (pMode == "socks5" && pVs == "connected") {
@@ -1270,6 +1289,9 @@ private:
             } else if (isConn && mode == "socks5") {
                 sub = L"SOCKS5 · 127.0.0.1:" + std::to_wstring(EffectiveSocksPort(st, r));
                 subCol = HexColor(0x69D4FF);
+            } else if (IsNodeEntryUnreachable(st, RouteEntryNodeId(r))) {
+                sub = L"Недоступна для входа · " + Utf8ToWide(NodeLabel(st, RouteEntryNodeId(r)));
+                subCol = HexColor(0xFFAAA4);
             } else if (r.boolean("autostart")) {
                 sub = r.str("autostart_mode") == "system"
                     ? L"Автозапуск · Основной VPN"
@@ -1604,7 +1626,12 @@ private:
         };
 
         // Entry
+        std::string effectiveEntryId = draft_.entryId.empty() ? draft_.exitId : draft_.entryId;
+        bool entryBlocked = !effectiveEntryId.empty() && IsNodeEntryUnreachable(st, effectiveEntryId);
         std::wstring entryLbl = draft_.entryId.empty() ? L"Прямой вход на выход" : Utf8ToWide(NodeLabel(st, draft_.entryId));
+        if (entryBlocked) {
+            entryLbl += L" · Недоступна для входа";
+        }
         drawTimelineCard(L"Вход", entryLbl, false, [this, st]() { PickEntryPopup(st); });
 
         // Intermediate relays
@@ -1652,8 +1679,12 @@ private:
             if (n.boolean("enabled") && n.boolean("can_relay") && !blocked.count(n.str("node_id"))) {
                 std::string nid = n.str("node_id");
                 cands.push_back(nid);
+                std::wstring itemTitle = Utf8ToWide(NodeLabel(st, nid));
+                if (n.boolean("entry_unreachable")) {
+                    itemTitle += L" (недоступна для входа)";
+                }
                 AppendMenuW(m, MF_STRING | (draft_.entryId == nid ? MF_CHECKED : 0),
-                            10 + cands.size(), Utf8ToWide(NodeLabel(st, nid)).c_str());
+                            10 + cands.size(), itemTitle.c_str());
             }
         }
         POINT pt = {}; GetCursorPos(&pt);

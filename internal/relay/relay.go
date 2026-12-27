@@ -91,6 +91,7 @@ type mapping struct {
 	clientAddr netip.AddrPort
 	outConn    *net.UDPConn
 	lastSeenNs atomic.Int64
+	stickyDst  atomic.Value // stores pktinfoSticky when relay listens on wildcard 0.0.0.0 / [::]
 	closed     atomic.Bool
 }
 
@@ -98,11 +99,12 @@ type mapping struct {
 // Every unique client (IP, port) gets a dedicated ephemeral outbound UDP socket so return traffic
 // is unambiguously routed back even when multiple clients share a single NAT IP.
 type Relay struct {
-	cfg       Config
-	listen    *net.UDPConn
-	nextAddr  netip.AddrPort
-	nextUDP   *net.UDPAddr
-	bindIP    net.IP
+	cfg            Config
+	listen         *net.UDPConn
+	pktinfoEnabled bool
+	nextAddr       netip.AddrPort
+	nextUDP        *net.UDPAddr
+	bindIP         net.IP
 
 	mu        sync.RWMutex
 	mappings  map[netip.AddrPort]*mapping
@@ -159,16 +161,21 @@ func Start(cfg Config) (*Relay, error) {
 		_ = ln.SetReadBuffer(cfg.SocketBufferBytes)
 		_ = ln.SetWriteBuffer(cfg.SocketBufferBytes)
 	}
+	usePktInfo := false
+	if listenUDP.IP == nil || listenUDP.IP.IsUnspecified() {
+		usePktInfo = enableUDPPktInfo(ln)
+	}
 
 	r := &Relay{
-		cfg:        cfg,
-		listen:     ln,
-		nextAddr:   nextAddrPort,
-		nextUDP:    nextUDP,
-		mappings:   make(map[netip.AddrPort]*mapping),
-		tokens:     float64(cfg.NewMappingBurst),
-		lastRefill: time.Now(),
-		stopCh:     make(chan struct{}),
+		cfg:            cfg,
+		listen:         ln,
+		pktinfoEnabled: usePktInfo,
+		nextAddr:       nextAddrPort,
+		nextUDP:        nextUDP,
+		mappings:       make(map[netip.AddrPort]*mapping),
+		tokens:         float64(cfg.NewMappingBurst),
+		lastRefill:     time.Now(),
+		stopCh:         make(chan struct{}),
 	}
 
 	r.wg.Add(2)
@@ -242,8 +249,12 @@ func (r *Relay) ingressLoop() {
 	defer r.wg.Done()
 	// Allocate MaxPacketSize+1 so any datagram exceeding MaxPacketSize is detected and dropped rather than truncated.
 	buf := make([]byte, r.cfg.MaxPacketSize+maxReadProbeOverheadBytes)
+	var oob []byte
+	if r.pktinfoEnabled && pktinfoOOBSize > 0 {
+		oob = make([]byte, pktinfoOOBSize)
+	}
 	for {
-		n, src, err := r.listen.ReadFromUDPAddrPort(buf)
+		n, rawSrc, sticky, err := readUDPWithPktInfo(r.listen, r.pktinfoEnabled, buf, oob)
 		if err != nil {
 			select {
 			case <-r.stopCh:
@@ -259,14 +270,17 @@ func (r *Relay) ingressLoop() {
 		}
 		if r.cfg.ProbeInterceptor != nil && n == 36 && buf[0] == 'W' && buf[1] == 'T' && buf[2] == 'P' && buf[3] == 'B' {
 			localPort := uint16(r.listen.LocalAddr().(*net.UDPAddr).Port)
-			if r.cfg.ProbeInterceptor(localPort, buf[:n], src.String()) {
+			if r.cfg.ProbeInterceptor(localPort, buf[:n], rawSrc.String()) {
 				continue
 			}
 		}
-		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
-		m := r.getOrCreateMapping(src)
+		unmappedSrc := netip.AddrPortFrom(rawSrc.Addr().Unmap(), rawSrc.Port())
+		m := r.getOrCreateMapping(unmappedSrc, rawSrc, sticky)
 		if m == nil {
 			continue
+		}
+		if sticky.addr.IsValid() {
+			m.stickyDst.Store(sticky)
 		}
 		m.lastSeenNs.Store(time.Now().UnixNano())
 		written, err := m.outConn.WriteToUDPAddrPort(buf[:n], r.nextAddr)
@@ -281,13 +295,13 @@ func (r *Relay) ingressLoop() {
 	}
 }
 
-func (r *Relay) getOrCreateMapping(client netip.AddrPort) *mapping {
+func (r *Relay) getOrCreateMapping(clientKey, replyTarget netip.AddrPort, initialSticky pktinfoSticky) *mapping {
 	r.mu.RLock()
 	if r.closed {
 		r.mu.RUnlock()
 		return nil
 	}
-	m, ok := r.mappings[client]
+	m, ok := r.mappings[clientKey]
 	r.mu.RUnlock()
 	if ok {
 		return m
@@ -298,7 +312,7 @@ func (r *Relay) getOrCreateMapping(client netip.AddrPort) *mapping {
 	if r.closed {
 		return nil
 	}
-	if m, ok = r.mappings[client]; ok {
+	if m, ok = r.mappings[clientKey]; ok {
 		return m
 	}
 
@@ -343,11 +357,14 @@ func (r *Relay) getOrCreateMapping(client netip.AddrPort) *mapping {
 	}
 
 	m = &mapping{
-		clientAddr: client,
+		clientAddr: replyTarget,
 		outConn:    outConn,
 	}
+	if initialSticky.addr.IsValid() {
+		m.stickyDst.Store(initialSticky)
+	}
 	m.lastSeenNs.Store(now.UnixNano())
-	r.mappings[client] = m
+	r.mappings[clientKey] = m
 	r.activeMappings.Add(1)
 	r.totalMappingsCreated.Add(1)
 
@@ -359,6 +376,10 @@ func (r *Relay) getOrCreateMapping(client netip.AddrPort) *mapping {
 func (r *Relay) egressLoop(m *mapping) {
 	defer r.wg.Done()
 	buf := make([]byte, r.cfg.MaxPacketSize+maxReadProbeOverheadBytes)
+	var oobScratch []byte
+	if r.pktinfoEnabled && pktinfoOOBSize > 0 {
+		oobScratch = make([]byte, pktinfoOOBSize)
+	}
 	for {
 		n, src, err := m.outConn.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -375,7 +396,11 @@ func (r *Relay) egressLoop(m *mapping) {
 			continue
 		}
 		m.lastSeenNs.Store(time.Now().UnixNano())
-		written, err := r.listen.WriteToUDPAddrPort(buf[:n], m.clientAddr)
+		var sticky pktinfoSticky
+		if v := m.stickyDst.Load(); v != nil {
+			sticky, _ = v.(pktinfoSticky)
+		}
+		written, err := writeUDPWithPktInfo(r.listen, r.pktinfoEnabled, buf[:n], m.clientAddr, sticky, oobScratch)
 		if err != nil {
 			select {
 			case <-r.stopCh:

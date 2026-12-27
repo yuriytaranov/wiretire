@@ -401,6 +401,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 
 	// Merge live CoreSnapshot sessions first so local VPN/SOCKS status is always real-time.
 	sessionByRoute := make(map[string]clientcore.RouteSessionSnapshot)
+	var localEntryHealth map[string]clientcore.LocalEntryNodeHealth
 	if c := m.Core(); c != nil {
 		cs := c.Status()
 		st.ControlState = cs.ControlState
@@ -411,6 +412,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 		st.KillSwitchActive = cs.KillSwitchActive
 		st.TrafficBlocked = cs.TrafficBlocked
 		st.HumanSummary = cs.HumanSummary
+		localEntryHealth = cs.LocalEntryHealth
 		for _, rs := range cs.Routes {
 			sessionByRoute[rs.RouteID] = rs
 		}
@@ -424,7 +426,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 	m.mu.RUnlock()
 
 	if !forceRefresh && cached != nil && cachedAge < 2500*time.Millisecond && cached.DeviceID == prof.DeviceID {
-		return mergeLiveSessionsIntoCached(*cached, st, sessionByRoute)
+		return mergeLiveSessionsIntoCached(*cached, st, sessionByRoute, localEntryHealth)
 	}
 
 	rpcCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -434,7 +436,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 	if derr != nil {
 		rejected := isCertOrAuthRejectedError(derr)
 		if cached != nil && cached.DeviceID == prof.DeviceID && !rejected {
-			out := mergeLiveSessionsIntoCached(*cached, st, sessionByRoute)
+			out := mergeLiveSessionsIntoCached(*cached, st, sessionByRoute, localEntryHealth)
 			if st.ControlState == "" {
 				out.ControlState = clientcore.ControlUnreachable
 			}
@@ -517,7 +519,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 			if n.GetRaftVoter() {
 				voterCount++
 			}
-			st.Nodes = append(st.Nodes, androidbridge.NodeDTO{
+			nd := androidbridge.NodeDTO{
 				NodeID:         n.GetNodeId(),
 				Label:          n.GetLabel(),
 				Endpoints:      append([]string(nil), n.GetEndpoints()...),
@@ -528,7 +530,13 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 				CanController:  n.GetCapabilities().GetController(),
 				ExitTunnelCIDR: n.GetExitTunnelCidr(),
 				ExitDNS:        n.GetExitDnsServer(),
-			})
+			}
+			if eh, ok := localEntryHealth[nd.NodeID]; ok {
+				nd.EntryUnreachable = eh.EntryUnreachable
+				nd.PreferredEntryIP = eh.PreferredEntryIP
+				nd.BlockedEntryIPs = append([]string(nil), eh.BlockedEntryIPs...)
+			}
+			st.Nodes = append(st.Nodes, nd)
 		}
 		sort.Slice(st.Nodes, func(i, j int) bool { return st.Nodes[i].NodeID < st.Nodes[j].NodeID })
 
@@ -706,7 +714,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 	return st
 }
 
-func mergeLiveSessionsIntoCached(cached DesktopState, liveBase DesktopState, sessions map[string]clientcore.RouteSessionSnapshot) DesktopState {
+func mergeLiveSessionsIntoCached(cached DesktopState, liveBase DesktopState, sessions map[string]clientcore.RouteSessionSnapshot, localEntryHealth map[string]clientcore.LocalEntryNodeHealth) DesktopState {
 	out := cached
 	out.ControlState = liveBase.ControlState
 	out.ControlLastError = liveBase.ControlLastError
@@ -716,6 +724,17 @@ func mergeLiveSessionsIntoCached(cached DesktopState, liveBase DesktopState, ses
 	out.TrafficBlocked = liveBase.TrafficBlocked
 	if liveBase.HumanSummary != "" {
 		out.HumanSummary = liveBase.HumanSummary
+	}
+	if len(cached.Nodes) > 0 {
+		nodes := make([]androidbridge.NodeDTO, len(cached.Nodes))
+		copy(nodes, cached.Nodes)
+		for i := range nodes {
+			eh := localEntryHealth[nodes[i].NodeID]
+			nodes[i].EntryUnreachable = eh.EntryUnreachable
+			nodes[i].PreferredEntryIP = eh.PreferredEntryIP
+			nodes[i].BlockedEntryIPs = append([]string(nil), eh.BlockedEntryIPs...)
+		}
+		out.Nodes = nodes
 	}
 	rm := make(map[string]DesktopRouteView, len(cached.Routes))
 	for _, r := range cached.Routes {

@@ -261,6 +261,18 @@ final class WireTireStore: ObservableObject {
         return nodes.first(where: { $0.node_id == nodeID })?.displayName ?? nodeID
     }
 
+    func isNodeEntryUnreachable(_ nodeID: String) -> Bool {
+        guard !nodeID.isEmpty else { return false }
+        return nodes.first(where: { $0.node_id == nodeID })?.entry_unreachable == true
+    }
+
+    func routeEntryNodeID(_ route: DesktopRouteDTO) -> String {
+        if let firstRelay = route.relays?.first, !firstRelay.isEmpty {
+            return firstRelay
+        }
+        return route.exit_id
+    }
+
     func edgeObservation(from src: String, to dst: String) -> ObservationDTO? {
         guard !src.isEmpty, !dst.isEmpty else { return nil }
         return (state?.observations ?? []).first {

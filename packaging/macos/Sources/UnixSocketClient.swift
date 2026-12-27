@@ -99,6 +99,9 @@ struct NodeDTO: Codable, Identifiable, Equatable {
     let can_controller: Bool
     let exit_tunnel_cidr: String?
     let exit_dns: String?
+    let entry_unreachable: Bool?
+    let preferred_entry_ip: String?
+    let blocked_entry_ips: [String]?
 
     var id: String { node_id }
 
