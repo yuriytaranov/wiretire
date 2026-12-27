@@ -166,6 +166,25 @@ func (b InviteBundle) EncodeManual() (string, error) {
 	if b.Version == 0 {
 		b.Version = 1
 	}
+	b.Endpoint = strings.TrimSpace(b.Endpoint)
+	if !b.ExpiresAt.IsZero() {
+		b.ExpiresAt = b.ExpiresAt.UTC().Truncate(time.Second)
+	}
+	if len(b.Endpoints) > 0 {
+		seen := map[string]bool{}
+		if b.Endpoint != "" {
+			seen[b.Endpoint] = true
+		}
+		var compact []string
+		for _, rawEP := range b.Endpoints {
+			ep := strings.TrimSpace(rawEP)
+			if ep != "" && !seen[ep] {
+				seen[ep] = true
+				compact = append(compact, ep)
+			}
+		}
+		b.Endpoints = compact
+	}
 	raw, err := json.Marshal(b)
 	if err != nil {
 		return "", err

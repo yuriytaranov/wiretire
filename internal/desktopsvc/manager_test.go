@@ -140,18 +140,21 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 	}
 
 	if err := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/user/upsert", map[string]any{
-		"user_id": "user-1",
-		"role":    "user",
-		"enabled": true,
+		"user_id":     "user-1",
+		"role":        "user",
+		"enabled":     true,
+		"create_only": true,
 	}, nil); err != nil {
 		t.Fatalf("owner create user-1: %v", err)
 	}
-	if err := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/grant/set", map[string]any{
-		"user_id":  "user-1",
-		"route_id": "work",
-		"granted":  true,
-	}, nil); err != nil {
-		t.Fatalf("owner grant route: %v", err)
+	// Duplicate user creation with create_only=true must return an explicit error (not silently succeed).
+	if dupErr := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/user/upsert", map[string]any{
+		"user_id":     "user-1",
+		"role":        "user",
+		"enabled":     true,
+		"create_only": true,
+	}, nil); dupErr == nil || !strings.Contains(dupErr.Error(), "уже существует") {
+		t.Fatalf("expected explicit duplicate user error on create_only=true, got %v", dupErr)
 	}
 
 	var invResp struct {
@@ -207,7 +210,41 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 			userState.IsOwner, userState.Role, userState.Owner)
 	}
 	if len(userState.Routes) != 1 || userState.Routes[0].RouteID != "work" {
-		t.Fatalf("expected granted route work visible to user-1, got %+v", userState.Routes)
+		t.Fatalf("expected auto-granted route work visible to user-1 without manual grant, got %+v", userState.Routes)
+	}
+
+	// Owner publishes a NEW route "reserve" -> must automatically appear for existing user-1 without manual grant!
+	if err := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/route/save", map[string]any{
+		"route_id":     "reserve",
+		"name":         "Резерв",
+		"relays":       []string{},
+		"exit_id":      "exit-a",
+		"allow_direct": true,
+		"publish":      true,
+	}, nil); err != nil {
+		t.Fatalf("owner save/publish second route reserve: %v", err)
+	}
+	if err := unregCli.DoJSON(ctx, http.MethodGet, "/v1/desktop/state?refresh=1", nil, &userState); err != nil {
+		t.Fatalf("user /v1/desktop/state after new route: %v", err)
+	}
+	if len(userState.Routes) != 2 {
+		t.Fatalf("expected newly created route reserve to be auto-granted to user-1, got %+v", userState.Routes)
+	}
+
+	// Owner can disable user-1 and re-enable user-1 to restore access cleanly.
+	if err := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/user/upsert", map[string]any{
+		"user_id": "user-1",
+		"role":    "user",
+		"enabled": false,
+	}, nil); err != nil {
+		t.Fatalf("owner disable user-1: %v", err)
+	}
+	if err := ownerCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/user/upsert", map[string]any{
+		"user_id": "user-1",
+		"role":    "user",
+		"enabled": true,
+	}, nil); err != nil {
+		t.Fatalf("owner re-enable user-1: %v", err)
 	}
 
 	err = unregCli.DoJSON(ctx, http.MethodPost, "/v1/desktop/owner/invite/create", map[string]any{
@@ -242,8 +279,17 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 	if err := unregCli.DoJSON(ctx, http.MethodGet, "/v1/desktop/state", nil, &afterPrim); err != nil {
 		t.Fatalf("get state after primary: %v", err)
 	}
-	if afterPrim.PrimarySystemRouteID != "work" || len(afterPrim.Routes) != 1 || !afterPrim.Routes[0].IsPrimarySystem {
-		t.Fatalf("expected PrimarySystemRouteID=work and IsPrimarySystem=true, got %+v", afterPrim)
+	if afterPrim.PrimarySystemRouteID != "work" || len(afterPrim.Routes) < 1 {
+		t.Fatalf("expected PrimarySystemRouteID=work, got %+v", afterPrim)
+	}
+	var foundPrimary bool
+	for _, r := range afterPrim.Routes {
+		if r.RouteID == "work" && r.IsPrimarySystem {
+			foundPrimary = true
+		}
+	}
+	if !foundPrimary {
+		t.Fatalf("expected work IsPrimarySystem=true, got %+v", afterPrim.Routes)
 	}
 
 	// Connect SOCKS5 with SocksPort=0 (auto) and Autostart=true -> must pick DefaultSocksBasePort (23480), NOT 1081!

@@ -1511,8 +1511,18 @@ async function ownerCreateUser() {
   const role = document.getElementById("new-user-role")?.value || "user";
   if (!uid) return;
   try {
-    await api("/api/owner/user/upsert", { user_id: uid, role, enabled: true });
-    showToast("Пользователь добавлен");
+    await api("/api/owner/user/upsert", { user_id: uid, role, enabled: true, create_only: true });
+    showToast("Пользователь добавлен (маршруты назначены автоматически)");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerToggleUserEnabled(uid, role, enabled) {
+  try {
+    await api("/api/owner/user/upsert", { user_id: uid, role, enabled, create_only: false });
+    showToast(enabled ? "Доступ пользователя включён" : "Пользователь отключён");
     await refreshState(true);
   } catch (e) {
     showToast(e.message, "err");
@@ -2593,9 +2603,12 @@ function renderOwnerSheet(st) {
             const uActive = uDevs.filter(d => d.state === "active");
             const uRevoked = uDevs.filter(d => d.state !== "active");
             return `
-              <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
-                <span>${esc(u.user_id)} · ${u.role === "owner" ? "Владелец" : "Пользователь"}</span>
-                <button class="link-btn" onclick="inviteKind='device';inviteUser='${esc(u.user_id)}';ownerCreateInvite();activeSheet={kind:'owner',section:'invites'};render()">+ Пригласить</button>
+              <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <span style="color:${u.enabled === false ? 'var(--amber)' : 'inherit'}">${esc(u.user_id)} · ${u.role === "owner" ? "Владелец" : "Пользователь"}${u.enabled === false ? " · Отключён" : ""}</span>
+                <span style="display:flex;gap:10px;align-items:center">
+                  <button class="link-btn" onclick="ownerToggleUserEnabled('${esc(u.user_id)}','${esc(u.role)}',${u.enabled === false ? 'true' : 'false'})">${u.enabled === false ? "Включить" : "Отключить"}</button>
+                  ${u.enabled !== false ? `<button class="link-btn" onclick="inviteKind='device';inviteUser='${esc(u.user_id)}';ownerCreateInvite();activeSheet={kind:'owner',section:'invites'};render()">+ Пригласить</button>` : ""}
+                </span>
               </div>
               <div class="panel">
                 ${uActive.length === 0 ? `<div class="kv-row"><span class="kv-key">Нет активных устройств</span></div>` : uActive.map((d, idx) => `

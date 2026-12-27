@@ -288,10 +288,12 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			_ = s.refreshTLSConfigLocked()
 			dp := s.dataplane
 			s.tlsMu.Unlock()
-			// Terminate active streams for any revoked device on EVERY replica (not just leader)!
+			// Terminate active streams for any revoked device or disabled user on EVERY replica (not just leader)!
 			for id, d := range curSt.Devices {
-				if d.State == model.DeviceRevoked && s.streams.ActiveCount(id) > 0 {
-					revokeErr := status.Errorf(codes.Unauthenticated, "%s: device %q has been revoked", model.ReasonDeviceRevoked, id)
+				u, uok := curSt.Users[d.UserID]
+				userDisabled := !uok || !u.Enabled
+				if (d.State == model.DeviceRevoked || userDisabled) && s.streams.ActiveCount(id) > 0 {
+					revokeErr := status.Errorf(codes.Unauthenticated, "%s: access for device %q has been disabled or revoked", model.ReasonDeviceRevoked, id)
 					s.streams.TerminateDevice(id, revokeErr)
 				}
 			}
@@ -1228,6 +1230,10 @@ func (s *Server) UpsertUser(ctx context.Context, req *pb.UpsertUserRequest) (*pb
 		return nil, status.Error(codes.InvalidArgument, "valid user role is required")
 	}
 
+	if caller.UserID == u.GetUserId() && !u.GetEnabled() {
+		return nil, status.Error(codes.FailedPrecondition, "cannot disable your own active owner user")
+	}
+
 	hdr := req.GetHeader()
 	reqID := hdr.GetRequestId()
 	if reqID == "" {
@@ -1235,6 +1241,7 @@ func (s *Server) UpsertUser(ctx context.Context, req *pb.UpsertUserRequest) (*pb
 	}
 	checkRev := hdr != nil && hdr.GetExpectedRevision() > 0
 
+	stBefore := s.store.State()
 	cmd, err := state.MakeCommand(s.meta.NetworkID, caller.ActorID(), reqID, hdr.GetExpectedRevision(), checkRev, s.now(), state.CmdUpsertUser, state.UpsertUserPayload{
 		User: model.User{
 			UserID:  u.GetUserId(),
@@ -1248,6 +1255,22 @@ func (s *Server) UpsertUser(ctx context.Context, req *pb.UpsertUserRequest) (*pb
 	res, err := s.applyStoreCommand(ctx, cmd)
 	if err != nil {
 		return nil, err
+	}
+
+	// When disabling a user, immediately drop active streams and active Exit AWG peer leases for all their devices
+	// (while keeping Device.State == DeviceActive so re-enabling the user restores access without re-enrolling!).
+	if !u.GetEnabled() {
+		stAfter := s.store.State()
+		for devID, dev := range stAfter.Devices {
+			if dev.UserID == u.GetUserId() {
+				disErr := status.Errorf(codes.Unauthenticated, "user %q has been disabled", u.GetUserId())
+				s.streams.TerminateDevice(devID, disErr)
+				if s.revoker != nil {
+					_ = s.revoker.RevokeDevicePeers(ctx, devID)
+				}
+				s.fanOutRevokePeers(ctx, stBefore, devID)
+			}
+		}
 	}
 	return &pb.UpsertUserResponse{
 		Ack: &pb.WriteAck{

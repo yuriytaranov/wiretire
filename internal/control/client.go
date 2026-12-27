@@ -614,6 +614,71 @@ func CollectClusterControlEndpoints(ctx context.Context, cc *grpc.ClientConn, pr
 	return out
 }
 
+// MaxInviteNodes caps the number of distinct cluster nodes embedded into an invite QR bundle
+// so invites automatically reach any surviving node while keeping QR density compact and scannable.
+const MaxInviteNodes = 10
+
+// CollectInviteNodeEndpoints returns up to MaxInviteNodes (10) control-plane endpoints — one per
+// enabled controller node in the cluster, starting with chosenEP — so any new device automatically
+// tries every cluster node without bloating QR codes with duplicate alias ports.
+func CollectInviteNodeEndpoints(ctx context.Context, cc *grpc.ClientConn, chosenEP string, extraFallbacks ...string) []string {
+	seenEP := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seenEP[ep] && len(out) < MaxInviteNodes {
+			seenEP[ep] = true
+			out = append(out, ep)
+		}
+	}
+	chosenEP = strings.TrimSpace(chosenEP)
+	add(chosenEP)
+
+	if cc != nil {
+		lctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		resp, err := pb.NewNodesServiceClient(cc).ListNodes(lctx, &pb.ListNodesRequest{})
+		cancel()
+		if err == nil {
+			for _, n := range resp.GetNodes() {
+				if len(out) >= MaxInviteNodes {
+					break
+				}
+				if !n.GetEnabled() {
+					continue
+				}
+				if n.GetCapabilities() != nil && !n.GetCapabilities().GetController() {
+					continue
+				}
+				eps := n.GetEndpoints()
+				if len(eps) == 0 {
+					continue
+				}
+				// Skip adding a second endpoint for the node already represented by chosenEP.
+				alreadyCovered := false
+				for _, ep := range eps {
+					if strings.TrimSpace(ep) == chosenEP {
+						alreadyCovered = true
+						break
+					}
+				}
+				if alreadyCovered {
+					continue
+				}
+				add(eps[0])
+			}
+		}
+	}
+	if len(out) == 1 {
+		for _, ep := range extraFallbacks {
+			if len(out) >= 3 {
+				break
+			}
+			add(ep)
+		}
+	}
+	return out
+}
+
 // SyncProfileEndpoints merges all enabled controller node endpoints into <clientDir>/profile.json
 // so the client automatically knows every cluster entry node if its initial node later goes offline.
 func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {

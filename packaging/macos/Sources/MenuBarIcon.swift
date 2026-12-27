@@ -93,22 +93,29 @@ enum WireTireGraphics {
     }
 
     /// Generates a razor-sharp native macOS QR code image using Apple CoreImage `CIQRCodeGenerator`.
-    static func makeQRCodeImage(from payload: String, dimension: CGFloat = 220) -> NSImage? {
+    static func makeQRCodeImage(from payload: String, dimension: CGFloat = 260) -> NSImage? {
         guard !payload.isEmpty,
               let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
+        // Level L keeps module density low so phone cameras focus quickly on laptop screens.
+        filter.setValue("L", forKey: "inputCorrectionLevel")
         guard let ciImg = filter.outputImage else { return nil }
 
         let extent = ciImg.extent.integral
         guard extent.width > 0, extent.height > 0 else { return nil }
-        let scale = max(1, floor(dimension / max(extent.width, extent.height)))
-        let scaled = ciImg.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let targetPixels = max(dimension * 2.0, 520.0)
+        let scale = max(2, floor(targetPixels / max(extent.width, extent.height)))
+        // samplingNearest() prevents CoreImage from bilinear-blurring QR module edges.
+        let scaled = ciImg.samplingNearest().transformed(by: CGAffineTransform(scaleX: scale, y: scale))
 
-        let rep = NSCIImageRep(ciImage: scaled)
-        let nsImage = NSImage(size: rep.size)
-        nsImage.addRepresentation(rep)
-        return nsImage
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        guard let cgImg = ciContext.createCGImage(scaled, from: scaled.extent.integral) else {
+            let rep = NSCIImageRep(ciImage: scaled)
+            let nsImage = NSImage(size: NSSize(width: dimension, height: dimension))
+            nsImage.addRepresentation(rep)
+            return nsImage
+        }
+        return NSImage(cgImage: cgImg, size: NSSize(width: dimension, height: dimension))
     }
 }
 

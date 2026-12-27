@@ -237,4 +237,32 @@ func TestInviteAndBootstrapBundlesQRMatchesManual(t *testing.T) {
 	if err != nil || iDec.InviteID != ib.InviteID || iDec.InviteToken != ib.InviteToken {
 		t.Fatalf("DecodeInviteBundle: %+v err=%v", iDec, err)
 	}
+
+	// Verify multi-node invite deduplicates primary Endpoint from Endpoints and truncates sub-second timestamps for compact QR codes.
+	multi := InviteBundle{
+		Version:           1,
+		NetworkID:         "net-1",
+		InviteID:          "inv-multi",
+		InviteToken:       "tok-multi",
+		Kind:              "device",
+		TargetUserID:      "user-1",
+		Endpoint:          "198.51.100.10:7443",
+		Endpoints:         []string{"198.51.100.10:7443", "198.51.100.11:7443", "203.0.113.12:7443", "198.51.100.11:7443"},
+		ServerFingerprint: "cafebabe",
+		ExpiresAt:         now.Add(5*time.Minute + 456789123*time.Nanosecond),
+	}
+	mURI, err := multi.EncodeManual()
+	if err != nil {
+		t.Fatalf("multi.EncodeManual: %v", err)
+	}
+	mDec, err := DecodeInviteBundle(mURI)
+	if err != nil {
+		t.Fatalf("DecodeInviteBundle(multi): %v", err)
+	}
+	if len(mDec.Endpoints) != 2 || mDec.Endpoints[0] != "198.51.100.11:7443" || mDec.Endpoints[1] != "203.0.113.12:7443" {
+		t.Fatalf("expected deduplicated fallback endpoints excluding primary, got %+v", mDec.Endpoints)
+	}
+	if mDec.ExpiresAt.Nanosecond() != 0 {
+		t.Fatalf("expected whole-second ExpiresAt for compact QR encoding, got %v", mDec.ExpiresAt)
+	}
 }

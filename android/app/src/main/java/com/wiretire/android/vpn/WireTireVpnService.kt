@@ -624,6 +624,12 @@ class WireTireVpnService : VpnService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val stopIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, WireTireVpnService::class.java).setAction(ACTION_STOP_FROM_NOTIFICATION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_wiretire_notification)
             .setContentTitle(title)
@@ -633,6 +639,7 @@ class WireTireVpnService : VpnService() {
             .setSilent(true)
             .setOngoing(true)
             .setContentIntent(openIntent)
+            .addAction(0, "Отключить", stopIntent)
             .build()
     }
 

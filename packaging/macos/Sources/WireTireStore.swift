@@ -955,7 +955,7 @@ final class WireTireStore: ObservableObject {
         }
     }
 
-    func ownerUpsertUser(userID: String, role: String) {
+    func ownerUpsertUser(userID: String, role: String, enabled: Bool = true, createOnly: Bool = false) {
         let uid = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !uid.isEmpty else { return }
         Task {
@@ -963,9 +963,14 @@ final class WireTireStore: ObservableObject {
                 _ = try await ipc.requestData(
                     method: "POST",
                     path: "/v1/desktop/owner/user/upsert",
-                    body: ["user_id": uid, "role": role, "enabled": true]
+                    body: ["user_id": uid, "role": role, "enabled": enabled, "create_only": createOnly]
                 )
-                showBanner("Пользователь \(uid) сохранён")
+                if createOnly {
+                    newUserID = ""
+                    showBanner("Пользователь «\(uid)» добавлен (все маршруты назначены автоматически)")
+                } else {
+                    showBanner(enabled ? "Доступ пользователя «\(uid)» включён" : "Пользователь «\(uid)» отключён")
+                }
                 await refresh(force: true)
             } catch {
                 showBanner(error.localizedDescription, isError: true)

@@ -1154,6 +1154,11 @@ func (m *Manager) handleRouteSave(w http.ResponseWriter, r *http.Request) {
 			writeIPCErr(w, http.StatusBadRequest, pubErr)
 			return
 		}
+		// Automatically grant newly created routes (revision 1) to all existing non-owner users
+		// so the owner never has to manually tick checkboxes in Permissions!
+		if savedRev == 1 {
+			m.autoGrantRouteToAllUsers(ctx, cc, prof.NetworkID, routeID)
+		}
 	}
 
 	m.invalidateCache()
@@ -1388,7 +1393,14 @@ func (m *Manager) handleOwnerInviteCreate(w http.ResponseWriter, r *http.Request
 		writeIPCErr(w, http.StatusBadGateway, fmt.Errorf("не удалось проверить сертификат точки входа (%s): %w", targetEP, err))
 		return
 	}
-	allEPs := control.CollectClusterControlEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
+	allEPs := control.CollectInviteNodeEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
+
+	// If inviting a device for a user_id that does not exist yet, auto-create the user and grant all existing routes!
+	targetUID := strings.TrimSpace(req.UserID)
+	if req.Kind == "device" && targetUID != "" && targetUID != prof.UserID {
+		m.ensureUserWithAllRouteGrants(ctx, cc, prof.NetworkID, targetUID)
+	}
+
 	reqID, _ := pki.GenerateRandomID("dinv")
 	resp, err := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
 		Header:       &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
@@ -1489,7 +1501,7 @@ func (m *Manager) handleSelfDeviceInvite(w http.ResponseWriter, r *http.Request)
 		writeIPCErr(w, http.StatusBadGateway, fmt.Errorf("не удалось проверить сертификат точки входа: %w", err))
 		return
 	}
-	allEPs := control.CollectClusterControlEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
+	allEPs := control.CollectInviteNodeEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
 
 	reqID, _ := pki.GenerateRandomID("selfinv")
 	resp, err := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
@@ -1697,12 +1709,18 @@ func (m *Manager) handleOwnerUserUpsert(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		UserID  string `json:"user_id"`
-		Role    string `json:"role"`
-		Enabled bool   `json:"enabled"`
+		UserID     string `json:"user_id"`
+		Role       string `json:"role"`
+		Enabled    bool   `json:"enabled"`
+		CreateOnly bool   `json:"create_only"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeIPCErr(w, http.StatusBadRequest, err)
+		return
+	}
+	cleanUID := strings.TrimSpace(req.UserID)
+	if cleanUID == "" {
+		writeIPCErr(w, http.StatusBadRequest, errors.New("укажите имя пользователя"))
 		return
 	}
 	pbRole := pb.UserRole_USER_ROLE_USER
@@ -1717,11 +1735,31 @@ func (m *Manager) handleOwnerUserUpsert(w http.ResponseWriter, r *http.Request) 
 	defer cc.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+
+	uCli := pb.NewUsersServiceClient(cc)
+	alreadyExists := false
+	if uList, lerr := uCli.ListUsers(ctx, &pb.ListUsersRequest{}); lerr == nil {
+		for _, existing := range uList.GetUsers() {
+			if strings.EqualFold(existing.GetUserId(), cleanUID) {
+				alreadyExists = true
+				break
+			}
+		}
+	}
+	if req.CreateOnly && alreadyExists {
+		if strings.EqualFold(cleanUID, prof.UserID) {
+			writeIPCErr(w, http.StatusConflict, fmt.Errorf("«%s» — это ваш аккаунт владельца (свои устройства добавляются на вкладке «Устройства»)", cleanUID))
+		} else {
+			writeIPCErr(w, http.StatusConflict, fmt.Errorf("пользователь «%s» уже существует", cleanUID))
+		}
+		return
+	}
+
 	reqID, _ := pki.GenerateRandomID("dusr")
-	if _, err := pb.NewUsersServiceClient(cc).UpsertUser(ctx, &pb.UpsertUserRequest{
+	if _, err := uCli.UpsertUser(ctx, &pb.UpsertUserRequest{
 		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
 		User: &pb.User{
-			UserId:  strings.TrimSpace(req.UserID),
+			UserId:  cleanUID,
 			Role:    pbRole,
 			Enabled: req.Enabled,
 		},
@@ -1729,8 +1767,77 @@ func (m *Manager) handleOwnerUserUpsert(w http.ResponseWriter, r *http.Request) 
 		writeIPCErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if !alreadyExists && pbRole == pb.UserRole_USER_ROLE_USER && req.Enabled {
+		m.autoGrantAllRoutesToUser(ctx, cc, prof.NetworkID, cleanUID)
+	}
 	m.invalidateCache()
-	writeIPCJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeIPCJSON(w, http.StatusOK, map[string]any{"ok": true, "created": !alreadyExists})
+}
+
+func (m *Manager) autoGrantRouteToAllUsers(ctx context.Context, cc *grpc.ClientConn, networkID, routeID string) {
+	uList, err := pb.NewUsersServiceClient(cc).ListUsers(ctx, &pb.ListUsersRequest{})
+	if err != nil {
+		return
+	}
+	rCli := pb.NewRoutesServiceClient(cc)
+	for _, u := range uList.GetUsers() {
+		if u.GetRole() == pb.UserRole_USER_ROLE_OWNER || u.GetUserId() == "" {
+			continue
+		}
+		gid, _ := pki.GenerateRandomID("agrt")
+		_, _ = rCli.Grant(ctx, &pb.GrantRouteRequest{
+			Header: &pb.WriteHeader{NetworkId: networkID, RequestId: gid},
+			Grant: &pb.Grant{
+				PrincipalId: u.GetUserId(),
+				RouteId:     routeID,
+				Permissions: []string{"use"},
+			},
+		})
+	}
+}
+
+func (m *Manager) autoGrantAllRoutesToUser(ctx context.Context, cc *grpc.ClientConn, networkID, userID string) {
+	rList, err := pb.NewRoutesServiceClient(cc).ListRoutes(ctx, &pb.ListRoutesRequest{})
+	if err != nil {
+		return
+	}
+	rCli := pb.NewRoutesServiceClient(cc)
+	for _, r := range rList.GetRoutes() {
+		if r.GetRouteId() == "" {
+			continue
+		}
+		gid, _ := pki.GenerateRandomID("agrt")
+		_, _ = rCli.Grant(ctx, &pb.GrantRouteRequest{
+			Header: &pb.WriteHeader{NetworkId: networkID, RequestId: gid},
+			Grant: &pb.Grant{
+				PrincipalId: userID,
+				RouteId:     r.GetRouteId(),
+				Permissions: []string{"use"},
+			},
+		})
+	}
+}
+
+func (m *Manager) ensureUserWithAllRouteGrants(ctx context.Context, cc *grpc.ClientConn, networkID, userID string) {
+	uCli := pb.NewUsersServiceClient(cc)
+	if uList, err := uCli.ListUsers(ctx, &pb.ListUsersRequest{}); err == nil {
+		for _, u := range uList.GetUsers() {
+			if u.GetUserId() == userID {
+				return
+			}
+		}
+	}
+	uid, _ := pki.GenerateRandomID("ausr")
+	if _, err := uCli.UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: networkID, RequestId: uid},
+		User: &pb.User{
+			UserId:  userID,
+			Role:    pb.UserRole_USER_ROLE_USER,
+			Enabled: true,
+		},
+	}); err == nil {
+		m.autoGrantAllRoutesToUser(ctx, cc, networkID, userID)
+	}
 }
 
 func (m *Manager) handleOwnerGrantSet(w http.ResponseWriter, r *http.Request) {

@@ -836,7 +836,8 @@ internal fun OwnerNetworkScreen(
                 mutableStateOf(core.routes.map { it.routeId }.toSet())
             }
             val cleanUserId = newUserId.trim()
-            val alreadyExists = effectiveUsers.any { it.userId.equals(cleanUserId, ignoreCase = true) }
+            val isSelfOwner = cleanUserId.isNotEmpty() && cleanUserId.equals(core.userId, ignoreCase = true)
+            val alreadyExists = !isSelfOwner && effectiveUsers.any { it.userId.equals(cleanUserId, ignoreCase = true) }
 
             WireTireBottomSheet(title = "Новый пользователь", onDismiss = { activeSheet = null }) {
                 SectionLabel("Имя пользователя (ID)")
@@ -849,10 +850,17 @@ internal fun OwnerNetworkScreen(
                     colors = wireTireFieldColors(inSheet = true),
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (alreadyExists) {
+                if (isSelfOwner) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Такой пользователь уже существует — настройки будут обновлены.",
+                        "Это ваш собственный аккаунт владельца — управлять вашими устройствами можно во вкладке «Устройства».",
+                        color = WtErrCoral,
+                        fontSize = 12.5.sp
+                    )
+                } else if (alreadyExists) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Пользователь «$cleanUserId» уже существует — откройте его карточку в списке пользователей или обновите настройки ниже.",
                         color = WtWarnAmber,
                         fontSize = 12.5.sp
                     )
@@ -919,7 +927,7 @@ internal fun OwnerNetworkScreen(
                 Spacer(Modifier.height(16.dp))
                 WireTirePrimaryButton(
                     text = "Сохранить и создать приглашение",
-                    enabled = cleanUserId.isNotEmpty() && state.busyMessage == null,
+                    enabled = cleanUserId.isNotEmpty() && !isSelfOwner && state.busyMessage == null,
                     onClick = {
                         actions.onCreateUser(cleanUserId, selectedRole, selectedRoutes.toList())
                         actions.onClearGeneratedInvite()
@@ -932,7 +940,7 @@ internal fun OwnerNetworkScreen(
                 Spacer(Modifier.height(10.dp))
                 WireTireGhostButton(
                     text = "Только сохранить пользователя",
-                    enabled = cleanUserId.isNotEmpty() && state.busyMessage == null,
+                    enabled = cleanUserId.isNotEmpty() && !isSelfOwner && state.busyMessage == null,
                     onClick = {
                         actions.onCreateUser(cleanUserId, selectedRole, selectedRoutes.toList())
                         activeSheet = OwnerSheet.USERS
@@ -1240,25 +1248,8 @@ internal fun OwnerNetworkScreen(
             var inviteUser by remember(invitePresetUser) {
                 mutableStateOf(invitePresetUser)
             }
-            var selectedEndpoint by remember(core.endpoint) {
-                mutableStateOf(core.endpoint)
-            }
-            val nodeEndpoints = remember(core.nodes, core.endpoint) {
-                val list = mutableListOf<Pair<String, String>>()
-                if (core.endpoint.isNotBlank()) {
-                    val matchNode = core.nodes.firstOrNull { core.endpoint in it.endpoints }
-                    val label = matchNode?.let { "${it.label.ifBlank { it.nodeId }} (текущий вход)" }
-                        ?: "Текущая точка входа"
-                    list += label to core.endpoint
-                }
-                for (n in core.nodes) {
-                    for (ep in n.endpoints) {
-                        if (ep.isNotBlank() && list.none { it.second == ep }) {
-                            list += "${n.label.ifBlank { n.nodeId }} ($ep)" to ep
-                        }
-                    }
-                }
-                list
+            val activeNodeCount = remember(core.nodes) {
+                core.nodes.count { it.enabled && it.endpoints.isNotEmpty() }.coerceAtMost(10)
             }
             val clipboard = LocalClipboardManager.current
 
@@ -1270,7 +1261,7 @@ internal fun OwnerNetworkScreen(
                     if (invitePresetDevice.isNotBlank()) {
                         "Одноразовое приглашение для выпуска нового ключа отозванному устройству «$invitePresetDevice» (действует 15 минут)."
                     } else {
-                        "Одноразовое приглашение для подключения нового устройства (действует 15 минут). Если ввести новое имя пользователя, он будет создан автоматически."
+                        "Одноразовое приглашение для подключения нового устройства (действует 15 минут). Если ввести новое имя пользователя, он будет создан автоматически со всеми маршрутами."
                     },
                     color = WtTextSecondary,
                     fontSize = 14.sp
@@ -1302,36 +1293,14 @@ internal fun OwnerNetworkScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (nodeEndpoints.size > 1) {
-                    Spacer(Modifier.height(14.dp))
-                    SectionLabel("Точка входа (должна быть доступна без VPN)")
-                    PanelContainer(inSheet = true) {
-                        nodeEndpoints.forEachIndexed { idx, (label, ep) ->
-                            if (idx > 0) PanelDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 50.dp)
-                                    .clickable { selectedEndpoint = ep }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                RadioButton(
-                                    selected = selectedEndpoint == ep,
-                                    onClick = null,
-                                    colors = RadioButtonDefaults.colors(
-                                        selectedColor = WtAccent,
-                                        unselectedColor = WtTextSecondary
-                                    )
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(label, color = WtTextPrimary, fontSize = 14.sp)
-                                    Text(ep, color = WtTextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                                }
-                            }
-                        }
-                    }
+                if (activeNodeCount > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "В приглашение автоматически включаются все активные ноды сети ($activeNodeCount из макс. 10) — устройство само подключится к любой доступной.",
+                        color = WtTextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
+                    )
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -1339,15 +1308,8 @@ internal fun OwnerNetworkScreen(
                     text = "Создать приглашение",
                     enabled = inviteUser.isNotBlank() && state.busyMessage == null,
                     onClick = {
-                        val epOverride = if (selectedEndpoint != core.endpoint) selectedEndpoint else ""
                         if (invitePresetDevice.isNotBlank()) {
-                            if (epOverride.isNotEmpty()) {
-                                actions.onReconnectDeviceWithEndpoint(inviteUser.trim(), invitePresetDevice, epOverride)
-                            } else {
-                                actions.onReconnectDevice(inviteUser.trim(), invitePresetDevice)
-                            }
-                        } else if (epOverride.isNotEmpty()) {
-                            actions.onCreateInviteWithEndpoint(inviteUser.trim(), "device", epOverride)
+                            actions.onReconnectDevice(inviteUser.trim(), invitePresetDevice)
                         } else {
                             actions.onCreateInvite(inviteUser.trim(), "device")
                         }

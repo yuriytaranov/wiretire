@@ -1791,7 +1791,7 @@ private:
             if (!qrRows.empty()) {
                 int n = static_cast<int>(qrRows.size());
                 int quiet = 4;
-                float mod = std::floor(210.0f / (n + quiet * 2));
+                float mod = std::floor(260.0f / (n + quiet * 2));
                 if (mod < 2.0f) mod = 2.0f;
                 float boxSz = mod * (n + quiet * 2);
                 float qx = x + (w - boxSz) * 0.5f;
@@ -2156,11 +2156,11 @@ private:
 
         y = DrawPillButton(x, y, w, 44.0f, L"+ Добавить пользователя…", [this]() {
             std::wstring uid;
-            if (PromptTextDialog(hwnd_, L"Новый пользователь", L"Идентификатор пользователя (например: user-1):", uid) && !uid.empty()) {
-                std::string b = "{\"user_id\":\"" + JsonEscape(WideToUtf8(uid)) + "\",\"role\":\"user\",\"enabled\":true}";
+            if (PromptTextDialog(hwnd_, L"Новый пользователь", L"Идентификатор пользователя (например: family):", uid) && !uid.empty()) {
+                std::string b = "{\"user_id\":\"" + JsonEscape(WideToUtf8(uid)) + "\",\"role\":\"user\",\"enabled\":true,\"create_only\":true}";
                 AsyncIpc([this, b]() {
                     auto r = ipc_.Request("POST", "/v1/desktop/owner/user/upsert", b);
-                    if (r.ok) ShowBannerAsync(L"Пользователь добавлен", false);
+                    if (r.ok) ShowBannerAsync(L"Пользователь добавлен (маршруты назначены автоматически)", false);
                     return r;
                 });
             }
@@ -2172,10 +2172,25 @@ private:
             std::string uid = u.str("user_id");
             if (uid == myUser) continue;
             anyOther = true;
+            bool uEnabled = u.boolean("enabled", true);
+            std::string uRole = u.str("role", "user");
 
-            DrawTxt(Utf8ToWide(uid) + L" · " + (u.str("role") == "owner" ? L"Владелец" : L"Пользователь"),
-                    fmtSection_, D2D1::RectF(x + 4, y, x + w - 135, y + 24), HexColor(0xA2AFC2));
-            DrawPillButton(x + w - 132, y - 2, 132, 28, L"+ Пригласить", [this, uid]() {
+            std::wstring uHdr = Utf8ToWide(uid) + L" · " + (uRole == "owner" ? L"Владелец" : L"Пользователь") +
+                                (uEnabled ? L"" : L" · Отключён");
+            DrawTxt(uHdr, fmtSection_, D2D1::RectF(x + 4, y, x + w - 238, y + 24),
+                    uEnabled ? HexColor(0xA2AFC2) : HexColor(0xFFCF84));
+
+            DrawPillButton(x + w - 234, y - 2, 108, 28, uEnabled ? L"Отключить" : L"Включить", [this, uid, uRole, uEnabled]() {
+                std::string b = "{\"user_id\":\"" + JsonEscape(uid) + "\",\"role\":\"" + JsonEscape(uRole) +
+                                "\",\"enabled\":" + (!uEnabled ? "true" : "false") + "}";
+                AsyncIpc([this, b, uEnabled]() {
+                    auto r = ipc_.Request("POST", "/v1/desktop/owner/user/upsert", b);
+                    if (r.ok) ShowBannerAsync(uEnabled ? L"Пользователь отключён" : L"Доступ пользователя включён", false);
+                    return r;
+                });
+            }, uEnabled ? 2 : 1);
+
+            DrawPillButton(x + w - 120, y - 2, 120, 28, L"+ Пригласить", [this, uid]() {
                 ownerInviteKind_ = "device";
                 ownerInviteUser_ = uid;
                 std::string b = "{\"user_id\":\"" + JsonEscape(uid) + "\",\"kind\":\"device\",\"ttl_sec\":900}";
@@ -2185,7 +2200,7 @@ private:
                     return r;
                 });
                 SetScreen(ScreenKind::OwnerInvites);
-            }, 1);
+            }, 1, !uEnabled);
             y += 30.0f;
 
             std::vector<JVal> userActiveDevs, userRevokedDevs;

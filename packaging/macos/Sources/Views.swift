@@ -1311,13 +1311,13 @@ private struct MyDevicesTabView: View {
                 }()
                 Section(inviteTitle) {
                     VStack(spacing: 12) {
-                        if let qrImage = WireTireGraphics.makeQRCodeImage(from: created.invite_uri, dimension: 200) {
+                        if let qrImage = WireTireGraphics.makeQRCodeImage(from: created.invite_uri, dimension: 260) {
                             Image(nsImage: qrImage)
                                 .interpolation(.none)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: 200, height: 200)
-                                .padding(10)
+                                .frame(width: 260, height: 260)
+                                .padding(16)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         Text(store.isOwner
@@ -1584,20 +1584,27 @@ private struct OwnerUsersView: View {
                 ForEach(otherUsers) { u in
                     let userDevs = allDevices.filter { $0.user_id == u.user_id }
                     Section {
-                        HStack {
-                            Text(u.role == "owner" ? "Роль: Владелец" : "Роль: Пользователь")
+                        HStack(spacing: 8) {
+                            Text((u.role == "owner" ? "Роль: Владелец" : "Роль: Пользователь") + (u.enabled ? "" : " · Отключён"))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(u.enabled ? Color.secondary : Color.orange)
                             Spacer()
-                            Button {
-                                store.inviteKind = "device"
-                                store.inviteTargetUser = u.user_id
-                                store.ownerCreateInvite(userID: u.user_id, kind: "device", ttlSec: 900)
-                                store.navPath.append(.ownerInvites)
-                            } label: {
-                                Label("Пригласить устройство", systemImage: "qrcode")
+                            Button(u.enabled ? "Отключить пользователя" : "Включить пользователя") {
+                                store.ownerUpsertUser(userID: u.user_id, role: u.role, enabled: !u.enabled, createOnly: false)
                             }
                             .controlSize(.small)
+
+                            if u.enabled {
+                                Button {
+                                    store.inviteKind = "device"
+                                    store.inviteTargetUser = u.user_id
+                                    store.ownerCreateInvite(userID: u.user_id, kind: "device", ttlSec: 900)
+                                    store.navPath.append(.ownerInvites)
+                                } label: {
+                                    Label("Пригласить устройство", systemImage: "qrcode")
+                                }
+                                .controlSize(.small)
+                            }
                         }
 
                         let activeUserDevs = userDevs.filter { $0.state == "active" }
@@ -1668,17 +1675,40 @@ private struct OwnerUsersView: View {
             }
 
             Section("Добавить пользователя") {
-                TextField("Идентификатор (например: user-1)", text: $store.newUserID)
+                let cleanInput = store.newUserID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let myUID = store.state?.user_id ?? ""
+                let isSelfInput = !cleanInput.isEmpty && cleanInput.caseInsensitiveCompare(myUID) == .orderedSame
+                let isDuplicateUser = !cleanInput.isEmpty && (store.state?.owner?.users ?? []).contains {
+                    $0.user_id.caseInsensitiveCompare(cleanInput) == .orderedSame
+                }
+
+                if let msg = store.bannerMessage {
+                    Label(msg, systemImage: store.bannerIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(store.bannerIsError ? .red : .green)
+                        .font(.callout)
+                }
+
+                TextField("Идентификатор (например: family)", text: $store.newUserID)
                 Picker("Роль", selection: $store.newUserRole) {
                     Text("Пользователь").tag("user")
                     Text("Владелец").tag("owner")
                 }
+
+                if isSelfInput {
+                    Text("«\(cleanInput)» — это ваш собственный аккаунт владельца. Свои устройства добавляются на вкладке «Устройства».")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if isDuplicateUser {
+                    Text("Пользователь «\(cleanInput)» уже существует в списке выше.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
                 Button("Добавить пользователя") {
-                    store.ownerUpsertUser(userID: store.newUserID, role: store.newUserRole)
-                    store.newUserID = ""
+                    store.ownerUpsertUser(userID: cleanInput, role: store.newUserRole, enabled: true, createOnly: true)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(store.newUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(cleanInput.isEmpty || isSelfInput || isDuplicateUser)
             }
         }
         .formStyle(.grouped)
@@ -1759,13 +1789,13 @@ private struct OwnerInvitesView: View {
             if let created = store.createdInvite {
                 Section("Одноразовое приглашение") {
                     VStack(spacing: 12) {
-                        if let qrImage = WireTireGraphics.makeQRCodeImage(from: created.invite_uri, dimension: 210) {
+                        if let qrImage = WireTireGraphics.makeQRCodeImage(from: created.invite_uri, dimension: 260) {
                             Image(nsImage: qrImage)
                                 .interpolation(.none)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: 210, height: 210)
-                                .padding(10)
+                                .frame(width: 260, height: 260)
+                                .padding(16)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                             Text("Наведите камеру в приложении WireTire на Android")

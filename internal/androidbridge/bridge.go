@@ -1439,7 +1439,31 @@ func (e *Engine) RoutePreparePublish(configDir, routeID string, revision uint64)
 		RouteId:  routeID,
 		Revision: revision,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Automatically grant newly created routes (revision 1) to all existing non-owner users
+	// so users receive new routes automatically without manual checkbox toggling!
+	if revision == 1 {
+		if uResp, uerr := pb.NewUsersServiceClient(cc).ListUsers(ctx, &pb.ListUsersRequest{}); uerr == nil {
+			for _, u := range uResp.GetUsers() {
+				if u.GetRole() == pb.UserRole_USER_ROLE_OWNER || u.GetUserId() == "" {
+					continue
+				}
+				gid, _ := pki.GenerateRandomID("agrt")
+				_, _ = cli.Grant(ctx, &pb.GrantRouteRequest{
+					Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: gid},
+					Grant: &pb.Grant{
+						PrincipalId: u.GetUserId(),
+						RouteId:     routeID,
+						Permissions: []string{"use"},
+					},
+				})
+				updateLocalGrantsCache(configDir, u.GetUserId(), routeID, true)
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Engine) RouteDelete(configDir, routeID string) error {
@@ -1515,7 +1539,7 @@ func (e *Engine) InviteCreateForDevice(configDir, userID, kind string, ttlSec in
 	}
 	allEPs := probeCandidates
 	if strings.TrimSpace(endpointOverride) == "" {
-		allEPs = control.CollectClusterControlEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
+		allEPs = control.CollectInviteNodeEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
 	}
 	reqID, _ := pki.GenerateRandomID("ainv")
 	resp, err := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
@@ -1624,8 +1648,18 @@ func (e *Engine) UserUpsert(configDir, userID, role string, enabled bool) error 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	uCli := pb.NewUsersServiceClient(cc)
+	alreadyExists := false
+	if uResp, lerr := uCli.ListUsers(ctx, &pb.ListUsersRequest{}); lerr == nil {
+		for _, u := range uResp.GetUsers() {
+			if u.GetUserId() == cleanID {
+				alreadyExists = true
+				break
+			}
+		}
+	}
 	reqID, _ := pki.GenerateRandomID("auser")
-	_, err = pb.NewUsersServiceClient(cc).UpsertUser(ctx, &pb.UpsertUserRequest{
+	_, err = uCli.UpsertUser(ctx, &pb.UpsertUserRequest{
 		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
 		User: &pb.User{
 			UserId:  cleanID,
@@ -1633,7 +1667,31 @@ func (e *Engine) UserUpsert(configDir, userID, role string, enabled bool) error 
 			Enabled: enabled,
 		},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Auto-grant all existing routes when a new regular user is created!
+	if !alreadyExists && pbRole == pb.UserRole_USER_ROLE_USER && enabled {
+		rCli := pb.NewRoutesServiceClient(cc)
+		if rResp, rerr := rCli.ListRoutes(ctx, &pb.ListRoutesRequest{}); rerr == nil {
+			for _, r := range rResp.GetRoutes() {
+				if r.GetRouteId() == "" {
+					continue
+				}
+				gid, _ := pki.GenerateRandomID("agrt")
+				_, _ = rCli.Grant(ctx, &pb.GrantRouteRequest{
+					Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: gid},
+					Grant: &pb.Grant{
+						PrincipalId: cleanID,
+						RouteId:     r.GetRouteId(),
+						Permissions: []string{"use"},
+					},
+				})
+				updateLocalGrantsCache(configDir, cleanID, r.GetRouteId(), true)
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Engine) RouteSetGrant(configDir, userID, routeID string, granted bool) error {
