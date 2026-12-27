@@ -194,3 +194,68 @@ func TestNativeControllerWindowsLifecycleAndTeardown(t *testing.T) {
 			sawWinDNS, sawWinSplitRoute, sawWinFWCleanup)
 	}
 }
+
+func TestNativeControllerExternalVPNConflictAndLANPreservation(t *testing.T) {
+	tmp := t.TempDir()
+	runner := &mockCommandRunner{}
+	conflictDet := mockDetector{
+		info: UnderlayInfo{
+			InterfaceName:     "en0",
+			InterfaceIndex:    4,
+			GatewayIP:         "192.168.10.1",
+			HardwarePort:      "Wi-Fi",
+			ActiveExternalTUN: "utun7",
+		},
+	}
+	ctrl, err := NewNativeController(NativeControllerOptions{
+		Platform:      "darwin",
+		StateFilePath: filepath.Join(tmp, "conflict.json"),
+		Runner:        runner,
+		Detector:      conflictDet,
+	})
+	if err != nil {
+		t.Fatalf("NewNativeController: %v", err)
+	}
+	_, err = ctrl.PrepareKillSwitch(context.Background(), HelperRequest{
+		RunID:          "run-conflict",
+		Generation:     1,
+		RouteID:        "exit-a",
+		AllowedEntries: []string{"198.51.100.10:27443"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "utun7") {
+		t.Fatalf("expected external VPN conflict error mentioning utun7, got: %v", err)
+	}
+
+	// Verify private LAN routes (192.168.0.0/16, 172.16.0.0/12), link-local/mDNS IPv6 exemptions, and interface-scoped delete.
+	ksPlan, err := BuildKillSwitchPlan("darwin", []string{"198.51.100.10"}, UnderlayInfo{GatewayIP: "192.168.10.1"})
+	if err != nil {
+		t.Fatalf("BuildKillSwitchPlan: %v", err)
+	}
+	var sawPFLANIPv6 bool
+	for _, c := range ksPlan {
+		if c.Name == "pfctl" && strings.Contains(c.Stdin, "fe80::/10") && strings.Contains(c.Stdin, "ff02::/16") {
+			sawPFLANIPv6 = true
+		}
+	}
+	if !sawPFLANIPv6 {
+		t.Fatalf("expected pf rule to preserve LAN link-local and mDNS IPv6: %+v", ksPlan)
+	}
+
+	rPlan, err := BuildRoutesPlan("darwin", "utun9", "10.99.0.2", UnderlayInfo{GatewayIP: "192.168.10.1"})
+	if err != nil {
+		t.Fatalf("BuildRoutesPlan: %v", err)
+	}
+	var sawLAN192, sawScopedDel bool
+	for _, c := range rPlan {
+		joined := c.Name + " " + strings.Join(c.Args, " ")
+		if strings.Contains(joined, "route -n add -net 192.168.0.0/16 192.168.10.1") {
+			sawLAN192 = true
+		}
+		if strings.Contains(joined, "route -n delete -net 0.0.0.0/1 -interface utun9") {
+			sawScopedDel = true
+		}
+	}
+	if !sawLAN192 || !sawScopedDel {
+		t.Fatalf("expected LAN 192.168.0.0/16 route and interface-scoped delete, got: %+v", rPlan)
+	}
+}

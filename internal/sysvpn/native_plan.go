@@ -45,11 +45,12 @@ func (ExecCommandRunner) Run(ctx context.Context, spec CommandSpec) (string, err
 
 // UnderlayInfo describes the active physical network path underneath the VPN tunnel.
 type UnderlayInfo struct {
-	InterfaceName  string
-	InterfaceIndex int
-	GatewayIP      string
-	HardwarePort   string   // macOS networksetup service name (e.g. "Wi-Fi", "Ethernet")
-	PreviousDNS    []string // saved pre-VPN DNS servers ("Empty" when DHCP)
+	InterfaceName     string
+	InterfaceIndex    int
+	GatewayIP         string
+	HardwarePort      string   // macOS networksetup service name (e.g. "Wi-Fi", "Ethernet")
+	PreviousDNS       []string // saved pre-VPN DNS servers ("Empty" when DHCP)
+	ActiveExternalTUN string   // non-empty if a utun interface already owns 0.0.0.0/1 or default route
 }
 
 // UnderlayDetector discovers the physical gateway/interface and binds sockets directly to it.
@@ -109,8 +110,9 @@ func BuildKillSwitchPlan(platform string, entries []string, underlay UnderlayInf
 				)
 			}
 		}
-		// Block IPv6 egress via dedicated com.wiretire pf anchor to prevent IPv6 bypass leaks.
-		pfRules := "block drop out quick inet6 from any to ! ::1\n"
+		// Block WAN IPv6 egress via dedicated com.wiretire pf anchor to prevent IPv6 bypass leaks
+		// while preserving loopback, link-local (fe80::/10), local ULA (fc00::/7), and mDNS/Bonjour multicast (ff01::/16, ff02::/16) for LAN devices.
+		pfRules := "pass out quick inet6 from any to { ::1, fe80::/10, fc00::/7, ff01::/16, ff02::/16 }\nblock drop out quick inet6 all\n"
 		cmds = append(cmds, CommandSpec{
 			Name:   "pfctl",
 			Args:   []string{"-a", darwinPFAnchor, "-f", "-"},
@@ -131,7 +133,7 @@ func BuildKillSwitchPlan(platform string, entries []string, underlay UnderlayInf
 				)
 			}
 		}
-		// Dedicated WireTire-named Windows Firewall rule blocking outbound IPv6 outside loopback.
+		// Dedicated WireTire-named Windows Firewall rule blocking outbound global WAN IPv6 while preserving local LAN IPv6.
 		cmds = append(cmds,
 			CommandSpec{
 				Name:   "netsh",
@@ -144,7 +146,7 @@ func BuildKillSwitchPlan(platform string, entries []string, underlay UnderlayInf
 					"advfirewall", "firewall", "add", "rule",
 					"name=" + windowsFWRuleIPv6,
 					"dir=out", "action=block", "protocol=ipv6",
-					"remoteip=2000::/3,fc00::/7",
+					"remoteip=2000::/3",
 				},
 				Ignore: true,
 			},
@@ -191,27 +193,63 @@ func BuildTUNAddressPlan(platform, tunName, tunnelCIDR string, mtu int) ([]Comma
 	}
 }
 
+// isPrivateLANIPv4 reports whether ipStr is a private RFC1918 LAN gateway address.
+func isPrivateLANIPv4(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	return ip != nil && ip.To4() != nil && ip.IsPrivate()
+}
+
 // BuildRoutesPlan generates split-default IPv4 routing (0.0.0.0/1 + 128.0.0.0/1) over the TUN
-// without deleting the underlying DHCP default route so rollback/recovery is always non-destructive.
-func BuildRoutesPlan(platform, tunName, tunnelIP string) ([]CommandSpec, error) {
+// without deleting the underlying DHCP default route so rollback/recovery is always non-destructive,
+// and preserves RFC1918 LAN subnets (192.168.0.0/16, 172.16.0.0/12) via the local LAN gateway.
+func BuildRoutesPlan(platform, tunName, tunnelIP string, underlay ...UnderlayInfo) ([]CommandSpec, error) {
 	if _, err := ValidateIPv4(tunnelIP); err != nil {
 		return nil, err
 	}
+	var ul UnderlayInfo
+	if len(underlay) > 0 {
+		ul = underlay[0]
+	}
 	switch platform {
 	case "darwin":
-		return []CommandSpec{
-			{Name: "route", Args: []string{"-n", "delete", "-net", "0.0.0.0/1"}, Ignore: true},
-			{Name: "route", Args: []string{"-n", "delete", "-net", "128.0.0.0/1"}, Ignore: true},
-			{Name: "route", Args: []string{"-n", "add", "-net", "0.0.0.0/1", "-interface", tunName}},
-			{Name: "route", Args: []string{"-n", "add", "-net", "128.0.0.0/1", "-interface", tunName}},
-		}, nil
+		var cmds []CommandSpec
+		if tunName != "" {
+			cmds = append(cmds,
+				CommandSpec{Name: "route", Args: []string{"-n", "delete", "-net", "0.0.0.0/1", "-interface", tunName}, Ignore: true},
+				CommandSpec{Name: "route", Args: []string{"-n", "delete", "-net", "128.0.0.0/1", "-interface", tunName}, Ignore: true},
+			)
+		}
+		cmds = append(cmds,
+			CommandSpec{Name: "route", Args: []string{"-n", "add", "-net", "0.0.0.0/1", "-interface", tunName}},
+			CommandSpec{Name: "route", Args: []string{"-n", "add", "-net", "128.0.0.0/1", "-interface", tunName}},
+		)
+		if isPrivateLANIPv4(ul.GatewayIP) {
+			for _, lanCIDR := range []string{"192.168.0.0/16", "172.16.0.0/12"} {
+				cmds = append(cmds, CommandSpec{
+					Name:   "route",
+					Args:   []string{"-n", "add", "-net", lanCIDR, ul.GatewayIP},
+					Ignore: true,
+				})
+			}
+		}
+		return cmds, nil
 	case "windows":
-		return []CommandSpec{
+		cmds := []CommandSpec{
 			{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "0.0.0.0/1", fmt.Sprintf("interface=%s", tunName)}, Ignore: true},
 			{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "128.0.0.0/1", fmt.Sprintf("interface=%s", tunName)}, Ignore: true},
 			{Name: "netsh", Args: []string{"interface", "ipv4", "add", "route", "0.0.0.0/1", fmt.Sprintf("interface=%s", tunName), "nexthop=0.0.0.0", "metric=5", "store=active"}},
 			{Name: "netsh", Args: []string{"interface", "ipv4", "add", "route", "128.0.0.0/1", fmt.Sprintf("interface=%s", tunName), "nexthop=0.0.0.0", "metric=5", "store=active"}},
-		}, nil
+		}
+		if isPrivateLANIPv4(ul.GatewayIP) {
+			for _, pair := range [][2]string{{"192.168.0.0", "255.255.0.0"}, {"172.16.0.0", "255.240.0.0"}} {
+				args := []string{"add", pair[0], "mask", pair[1], ul.GatewayIP, "metric", "2"}
+				if ul.InterfaceIndex > 0 {
+					args = append(args, "if", fmt.Sprintf("%d", ul.InterfaceIndex))
+				}
+				cmds = append(cmds, CommandSpec{Name: "route", Args: args, Ignore: true})
+			}
+		}
+		return cmds, nil
 	default:
 		return nil, fmt.Errorf("unsupported platform %q", platform)
 	}
@@ -250,10 +288,25 @@ func BuildTeardownPlan(st PersistedNativeState) []CommandSpec {
 	switch st.Platform {
 	case "darwin":
 		if st.RoutesApplied {
+			del0Args := []string{"-n", "delete", "-net", "0.0.0.0/1"}
+			del128Args := []string{"-n", "delete", "-net", "128.0.0.0/1"}
+			if st.TUNName != "" {
+				del0Args = append(del0Args, "-interface", st.TUNName)
+				del128Args = append(del128Args, "-interface", st.TUNName)
+			}
 			cmds = append(cmds,
-				CommandSpec{Name: "route", Args: []string{"-n", "delete", "-net", "0.0.0.0/1"}, Ignore: true},
-				CommandSpec{Name: "route", Args: []string{"-n", "delete", "-net", "128.0.0.0/1"}, Ignore: true},
+				CommandSpec{Name: "route", Args: del0Args, Ignore: true},
+				CommandSpec{Name: "route", Args: del128Args, Ignore: true},
 			)
+			if isPrivateLANIPv4(st.Underlay.GatewayIP) {
+				for _, lanCIDR := range []string{"192.168.0.0/16", "172.16.0.0/12"} {
+					cmds = append(cmds, CommandSpec{
+						Name:   "route",
+						Args:   []string{"-n", "delete", "-net", lanCIDR, st.Underlay.GatewayIP},
+						Ignore: true,
+					})
+				}
+			}
 		}
 		if st.DNSModified && st.Underlay.HardwarePort != "" {
 			dnsArgs := []string{"-setdnsservers", st.Underlay.HardwarePort}
@@ -285,6 +338,12 @@ func BuildTeardownPlan(st PersistedNativeState) []CommandSpec {
 				CommandSpec{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "0.0.0.0/1", fmt.Sprintf("interface=%s", tunName)}, Ignore: true},
 				CommandSpec{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "128.0.0.0/1", fmt.Sprintf("interface=%s", tunName)}, Ignore: true},
 			)
+			if isPrivateLANIPv4(st.Underlay.GatewayIP) {
+				cmds = append(cmds,
+					CommandSpec{Name: "route", Args: []string{"delete", "192.168.0.0", "mask", "255.255.0.0", st.Underlay.GatewayIP}, Ignore: true},
+					CommandSpec{Name: "route", Args: []string{"delete", "172.16.0.0", "mask", "255.240.0.0", st.Underlay.GatewayIP}, Ignore: true},
+				)
+			}
 		}
 		if st.DNSModified {
 			if st.DNSServer != "" {
@@ -472,6 +531,12 @@ func (n *NativeController) PrepareKillSwitch(ctx context.Context, req HelperRequ
 	if err != nil {
 		return HelperStatus{}, &HelperError{Code: "INTERNAL", Message: fmt.Sprintf("detect physical underlay: %v", err)}
 	}
+	if underlay.ActiveExternalTUN != "" && underlay.ActiveExternalTUN != n.state.TUNName {
+		return HelperStatus{}, &HelperError{
+			Code:    "CONFLICT",
+			Message: fmt.Sprintf("в системе уже активен другой полнотуннельный VPN (%s). Отключите внешний VPN перед включением основного VPN WireTire или используйте режим SOCKS5", underlay.ActiveExternalTUN),
+		}
+	}
 	entries, err := ValidateEntryIPs(req.AllowedEntries)
 	if err != nil {
 		return HelperStatus{}, &HelperError{Code: "INVALID_ARGUMENT", Message: err.Error()}
@@ -554,7 +619,7 @@ func (n *NativeController) ApplyRoutes(ctx context.Context, req HelperRequest) (
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	specs, err := BuildRoutesPlan(n.platform, n.state.TUNName, n.state.TunnelIP)
+	specs, err := BuildRoutesPlan(n.platform, n.state.TUNName, n.state.TunnelIP, n.state.Underlay)
 	if err != nil {
 		return HelperStatus{}, err
 	}

@@ -36,6 +36,15 @@ func (darwinUnderlayDetector) CheckPrivileges() error {
 }
 
 func (darwinUnderlayDetector) DetectUnderlay(ctx context.Context, runner CommandRunner) (UnderlayInfo, error) {
+	// Detect whether an external full-tunnel VPN utun already owns split-default 0.0.0.0/1 (`route -n get 1.1.1.1`).
+	var activeTun string
+	if splitOut, _ := runner.Run(ctx, CommandSpec{Name: "route", Args: []string{"-n", "get", "1.1.1.1"}, Ignore: true}); splitOut != "" {
+		_, splitIf := parseDarwinRouteGet(splitOut)
+		if strings.HasPrefix(splitIf, "utun") {
+			activeTun = splitIf
+		}
+	}
+
 	// Query physical default route (`route -n get default`).
 	// If a utun is currently default, also check physical hardware interfaces (`route -n get -ifscope en0 default` etc.).
 	out, err := runner.Run(ctx, CommandSpec{Name: "route", Args: []string{"-n", "get", "default"}, Ignore: true})
@@ -44,6 +53,9 @@ func (darwinUnderlayDetector) DetectUnderlay(ctx context.Context, runner Command
 	}
 	gw, iface := parseDarwinRouteGet(out)
 	if strings.HasPrefix(iface, "utun") || iface == "" {
+		if strings.HasPrefix(iface, "utun") && activeTun == "" {
+			activeTun = iface
+		}
 		for _, candidate := range listDarwinPhysicalCandidates() {
 			scopedOut, _ := runner.Run(ctx, CommandSpec{Name: "route", Args: []string{"-n", "get", "-ifscope", candidate, "default"}, Ignore: true})
 			cgw, cif := parseDarwinRouteGet(scopedOut)
@@ -72,11 +84,12 @@ func (darwinUnderlayDetector) DetectUnderlay(ctx context.Context, runner Command
 	}
 
 	return UnderlayInfo{
-		InterfaceName:  iface,
-		InterfaceIndex: ifIdx,
-		GatewayIP:      gw,
-		HardwarePort:   hwPort,
-		PreviousDNS:    prevDNS,
+		InterfaceName:     iface,
+		InterfaceIndex:    ifIdx,
+		GatewayIP:         gw,
+		HardwarePort:      hwPort,
+		PreviousDNS:       prevDNS,
+		ActiveExternalTUN: activeTun,
 	}, nil
 }
 
