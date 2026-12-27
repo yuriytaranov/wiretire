@@ -1013,11 +1013,14 @@ private:
         // Status banners
         std::string ctrl = st.str("control_state");
         if (ctrl == "revoked") {
-            D2D1_RECT_F b = D2D1::RectF(x, y, x + w, y + 44.0f);
-            FillRound(b, 12.0f, HexColor(0xFFAAA4, 0.14f));
-            DrawTxt(L"Доступ к сети отозван. Получите новое приглашение у владельца.", fmtSmall_,
-                    D2D1::RectF(x + 12, y + 4, x + w - 12, y + 40), HexColor(0xFFAAA4));
-            y += 52.0f;
+            D2D1_RECT_F b = D2D1::RectF(x, y, x + w, y + 96.0f);
+            FillRound(b, 14.0f, HexColor(0xFFAAA4, 0.14f));
+            DrawTxt(L"Сертификат устройства недействителен или доступ отозван (сеть пересоздана).", fmtSmall_,
+                    D2D1::RectF(x + 14, y + 8, x + w - 14, y + 46), HexColor(0xFFAAA4));
+            DrawPillButton(x + 14, y + 50, w - 28, 36.0f, L"Ввести новое приглашение", [this]() {
+                PromptAndResetProfile();
+            }, 2);
+            y += 106.0f;
         } else if (ctrl == "unreachable" || ctrl == "degraded") {
             bool anyLive = false;
             for (const auto& r : st.list("routes")) if (r.str("vpn_state") == "connected") anyLive = true;
@@ -1974,7 +1977,33 @@ private:
                 });
             }
         });
+
+        y += 10.0f;
+        y = DrawPillButton(x, y, w, 44.0f, L"Сменить сеть / Сбросить профиль", [this]() {
+            PromptAndResetProfile();
+        }, 2);
         return y;
+    }
+
+    void PromptAndResetProfile() {
+        if (MessageBoxW(hwnd_,
+                        L"Отключить активные туннели и удалить текущий профиль сети с этого компьютера, чтобы ввести новое приглашение?",
+                        L"Сброс профиля сети",
+                        MB_ICONWARNING | MB_YESNO) != IDYES) {
+            return;
+        }
+        inviteInput_.clear();
+        invitePreview_ = JVal{};
+        fpConfirmed_ = false;
+        selfDeviceInvite_ = JVal{};
+        createdInvite_ = JVal{};
+        screen_ = ScreenKind::Routes;
+        scrollY_ = 0.0f;
+        AsyncIpc([this]() {
+            auto r = ipc_.Request("POST", "/v1/desktop/profile/reset", "{}");
+            if (r.ok) ShowBannerAsync(L"Профиль сброшен. Введите новое приглашение.", false);
+            return r;
+        });
     }
 
     // 5. Owner Network Management Screens (STRICTLY is_owner == true)

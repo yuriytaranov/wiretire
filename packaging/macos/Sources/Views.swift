@@ -179,12 +179,24 @@ private struct StatusBannersView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.octagon.fill")
                         .foregroundStyle(.red)
-                    Text("Доступ к сети отозван. Получите новое приглашение у владельца сети.")
+                    Text("Сертификат устройства недействителен или доступ отозван.")
                         .font(.callout)
                     Spacer()
+                    Button("Ввести новое приглашение…") {
+                        store.confirmResetProfile = true
+                    }
+                    .controlSize(.small)
                 }
                 .padding(12)
                 .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .alert("Сбросить профиль сети?", isPresented: $store.confirmResetProfile) {
+                    Button("Сбросить", role: .destructive) {
+                        store.resetNetworkProfile()
+                    }
+                    Button("Отмена", role: .cancel) {}
+                } message: {
+                    Text("Активные туннели будут отключены, а старый сертификат удалён для ввода нового приглашения.")
+                }
             } else if store.state?.control_state == "unreachable" || store.state?.control_state == "degraded" {
                 let anyLive = store.routes.contains(where: { $0.vpn_state == "connected" })
                 HStack(spacing: 10) {
@@ -1902,9 +1914,26 @@ private struct DeviceSettingsView: View {
                 }
                 .disabled(store.controlEndpointInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+
+            Section {
+                Button(role: .destructive) {
+                    store.confirmResetProfile = true
+                } label: {
+                    Label("Сменить сеть / Сбросить профиль…", systemImage: "arrow.counterclockwise.circle")
+                        .foregroundStyle(.red)
+                }
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Устройство")
+        .alert("Сбросить профиль сети?", isPresented: $store.confirmResetProfile) {
+            Button("Сбросить", role: .destructive) {
+                store.resetNetworkProfile()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Активные туннели будут отключены, а локальные ключи текущего устройства удалены для подключения по новому приглашению.")
+        }
         .onAppear {
             store.controlEndpointInput = st?.control_endpoint ?? ""
         }

@@ -86,6 +86,7 @@ func StartBridge(opts BridgeOptions) (*BridgeServer, error) {
 	mux.HandleFunc("/api/enroll/preview", b.requireAuth(b.handleProxyPOST("/v1/desktop/enroll/preview")))
 	mux.HandleFunc("/api/enroll/submit", b.requireAuth(b.handleProxyPOST("/v1/desktop/enroll/submit")))
 	mux.HandleFunc("/api/enroll/complete", b.requireAuth(b.handleProxyPOST("/v1/desktop/enroll/complete")))
+	mux.HandleFunc("/api/profile/reset", b.requireAuth(b.handleProxyPOST("/v1/desktop/profile/reset")))
 	mux.HandleFunc("/api/device/invite", b.requireAuth(b.handleProxyPOST("/v1/desktop/device/invite")))
 	mux.HandleFunc("/api/device/delete", b.requireAuth(b.handleProxyPOST("/v1/desktop/device/delete")))
 	mux.HandleFunc("/api/service/status", b.requireAuth(b.handleServiceStatus))

@@ -96,6 +96,7 @@ final class WireTireStore: ObservableObject {
 
     @Published var sheetPortText: String = "23480"
     @Published var confirmDeleteSheetRoute: Bool = false
+    @Published var confirmResetProfile: Bool = false
     @Published var showTechDetails: Bool = false
     @Published var confirmDeleteDraftRoute: Bool = false
 
@@ -998,6 +999,28 @@ final class WireTireStore: ObservableObject {
                     body: ["content": trimmed, "passphrase": passphrase]
                 )
                 showBanner("Ключ подписи CA импортирован")
+                await refresh(force: true)
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func resetNetworkProfile() {
+        Task {
+            do {
+                _ = try await ipc.requestData(
+                    method: "POST",
+                    path: "/v1/desktop/profile/reset",
+                    body: [:]
+                )
+                inviteInput = ""
+                invitePreview = nil
+                fingerprintConfirmed = false
+                selfDeviceInvite = nil
+                createdInvite = nil
+                navPath.removeAll()
+                selectedTab = .routes
                 await refresh(force: true)
             } catch {
                 showBanner(error.localizedDescription, isError: true)

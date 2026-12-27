@@ -1427,6 +1427,24 @@ async function saveControlEndpoint() {
   }
 }
 
+async function resetNetworkProfile() {
+  if (!confirm("Отключить активные туннели и удалить текущий профиль сети на этом компьютере, чтобы ввести новое приглашение?")) return;
+  try {
+    await api("/api/profile/reset", {});
+    inviteInput = "";
+    invitePreview = null;
+    fpConfirmed = false;
+    selfDeviceInvite = null;
+    createdInviteURI = "";
+    createdInviteQR = "";
+    currentTab = "routes";
+    showToast("Профиль сброшен");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
 async function ownerToggleNode(nodeId, enabled) {
   try {
     const res = await api("/api/owner/node/enable", { node_id: nodeId, enabled });
@@ -1539,7 +1557,11 @@ function renderStatusBanners(st) {
     html += `<div class="banner ${toastKind}"><span>${esc(toastMsg)}</span></div>`;
   }
   if (st.control_state === "revoked") {
-    html += `<div class="banner err"><span>Доступ к сети отозван. Получите новое приглашение у владельца сети.</span></div>`;
+    html += `
+      <div class="banner err">
+        <span>Сертификат устройства недействителен или доступ отозван (сеть пересоздана).</span>
+        <button class="mini-copy" onclick="resetNetworkProfile()">Ввести новое приглашение</button>
+      </div>`;
   } else if (st.control_state === "unreachable" || st.control_state === "degraded") {
     const anyLive = (st.routes || []).some(r => r.vpn_state === "connected");
     html += `
@@ -2123,6 +2145,10 @@ function renderDeviceScreen(st) {
     <div class="panel-padded">
       <input type="text" id="ctrl-ep-input" class="wt-input inset mono" value="${esc(st.control_endpoint || "")}" placeholder="198.51.100.10:7443" style="margin-bottom:12px;font-size:14px">
       <button type="button" class="pill-btn tonal" onclick="saveControlEndpoint()">Сохранить адрес</button>
+    </div>
+
+    <div style="margin-top:14px">
+      <button type="button" class="pill-btn danger" onclick="resetNetworkProfile()">Сменить сеть / Сбросить профиль</button>
     </div>`;
 }
 

@@ -432,7 +432,8 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 
 	cc, _, derr := m.dialControl(rpcCtx)
 	if derr != nil {
-		if cached != nil && cached.DeviceID == prof.DeviceID {
+		rejected := isCertOrAuthRejectedError(derr)
+		if cached != nil && cached.DeviceID == prof.DeviceID && !rejected {
 			out := mergeLiveSessionsIntoCached(*cached, st, sessionByRoute)
 			if st.ControlState == "" {
 				out.ControlState = clientcore.ControlUnreachable
@@ -440,6 +441,10 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 			out.ControlLastError = derr.Error()
 			return out
 		}
+		if rejected {
+			st.ControlState = clientcore.ControlRevoked
+		}
+		st.ControlLastError = derr.Error()
 		// Offline fallback from local sessions + local CA hint
 		st.Role = "user"
 		if hasLocalCA || prof.HasCA {
@@ -498,7 +503,7 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 			}
 			routeMap[rvView.RouteID] = rvView
 		}
-	} else if status.Code(lerr) == codes.Unauthenticated && strings.Contains(lerr.Error(), "DEVICE_REVOKED") {
+	} else if isCertOrAuthRejectedError(lerr) {
 		st.ControlState = clientcore.ControlRevoked
 		st.ControlLastError = lerr.Error()
 	}
@@ -846,6 +851,7 @@ func (m *Manager) registerDesktopHandlers(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/desktop/enroll/preview", m.handleEnrollPreview)
 	mux.HandleFunc("/v1/desktop/enroll/submit", m.handleEnrollSubmit)
 	mux.HandleFunc("/v1/desktop/enroll/complete", m.handleEnrollComplete)
+	mux.HandleFunc("/v1/desktop/profile/reset", m.handleProfileReset)
 	mux.HandleFunc("/v1/desktop/endpoint", m.handleSetEndpoint)
 	mux.HandleFunc("/v1/desktop/edge/check", m.handleEdgeCheck)
 	mux.HandleFunc("/v1/desktop/route/primary", m.handleRoutePrimary)
@@ -869,6 +875,54 @@ func (m *Manager) registerDesktopHandlers(mux *http.ServeMux) {
 func (m *Manager) handleDesktopState(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("refresh") == "1"
 	writeIPCJSON(w, http.StatusOK, m.BuildState(r.Context(), force))
+}
+
+func isCertOrAuthRejectedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if status.Code(err) == codes.Unauthenticated && strings.Contains(msg, "device_revoked") {
+		return true
+	}
+	for _, needle := range []string{
+		"device_revoked",
+		"certificate signed by unknown authority",
+		"unknown certificate authority",
+		"tls: bad certificate",
+		"tls: unknown certificate",
+		"certificate has expired or is not yet valid",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) handleProfileReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeIPCErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	// Stop active clientcore first so any active System VPN or SOCKS5 tunnels tear down cleanly.
+	m.closeCore()
+	for _, name := range []string{
+		"profile.json",
+		"ca.crt",
+		"ca.key",
+		"device.crt",
+		"device.key",
+		"pending_enrollment.json",
+		"bindings.json",
+		"ui_state_cache.json",
+		"allowed_entries.json",
+	} {
+		_ = os.Remove(filepath.Join(m.opts.ConfigDir, name))
+	}
+	_ = os.RemoveAll(filepath.Join(m.opts.ConfigDir, "awg_keys"))
+	m.invalidateCache()
+	writeIPCJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (m *Manager) handleEnrollPreview(w http.ResponseWriter, r *http.Request) {
