@@ -1458,11 +1458,15 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 				c.recordEntryCandidateSuccess(entryNodeID, candEP)
 				break
 			}
-			c.recordEntryCandidateFailure(entryNodeID, candEP)
+			if !c.isLocalKillSwitchBlocking() {
+				c.recordEntryCandidateFailure(entryNodeID, candEP)
+			}
 		}
 
 		if verErr != nil {
-			c.recordEntryNodeAllFailed(entryNodeID)
+			if !c.isLocalKillSwitchBlocking() {
+				c.recordEntryNodeAllFailed(entryNodeID)
+			}
 			_ = tun.Close()
 			c.clearSessionTunnel(routeID, gen, tun)
 			c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)

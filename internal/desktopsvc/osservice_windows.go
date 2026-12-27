@@ -150,9 +150,7 @@ func (h *winSCMHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes 
 	logFile := openRotatingServiceLog(logDir)
 	if logFile != nil {
 		defer logFile.Close()
-		if h.opts.Logger == nil {
-			h.opts.Logger = slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		}
+		h.opts.Logger = slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
 
 	m, err := Start(h.opts)

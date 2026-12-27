@@ -175,6 +175,13 @@ func extractEndpointHost(ep string) string {
 	return strings.Trim(ep, "[]")
 }
 
+func (c *Core) isLocalKillSwitchBlocking() bool {
+	c.mu.RLock()
+	blocked := c.helperStatus.TrafficBlocked
+	c.mu.RUnlock()
+	return blocked
+}
+
 func (c *Core) recordEntryCandidateSuccess(entryNodeID, endpoint string) {
 	if entryNodeID == "" {
 		return

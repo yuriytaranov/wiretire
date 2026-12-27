@@ -121,7 +121,7 @@ func StartTUN(cfg DeviceConfig) (*Tunnel, error) {
 	logger := device.NewLogger(cfg.LogLevel, fmt.Sprintf("(%s) ", realName))
 	baseBind := cfg.CustomBind
 	if baseBind == nil {
-		baseBind = conn.NewDefaultBind()
+		baseBind = defaultAWGDeviceBind(cfg.ListenPort)
 	}
 	bind := newProbeAwareBind(baseBind, cfg.ProbeInterceptor)
 	dev := device.NewDevice(tunDev, bind, logger)
@@ -164,7 +164,7 @@ func StartTUNFromFile(cfg DeviceConfig, tunFile *os.File) (*Tunnel, error) {
 	logger := device.NewLogger(cfg.LogLevel, fmt.Sprintf("(%s) ", realName))
 	baseBind := cfg.CustomBind
 	if baseBind == nil {
-		baseBind = conn.NewDefaultBind()
+		baseBind = defaultAWGDeviceBind(cfg.ListenPort)
 	}
 	bind := newProbeAwareBind(baseBind, cfg.ProbeInterceptor)
 	dev := device.NewDevice(tunDev, bind, logger)
@@ -208,7 +208,7 @@ func StartNetstack(cfg DeviceConfig) (*Tunnel, error) {
 	logger := device.NewLogger(cfg.LogLevel, fmt.Sprintf("(%s) ", prefix))
 	baseBind := cfg.CustomBind
 	if baseBind == nil {
-		baseBind = conn.NewDefaultBind()
+		baseBind = defaultAWGDeviceBind(cfg.ListenPort)
 	}
 	dev := device.NewDevice(tunDev, baseBind, logger)
 	if err := dev.IpcSet(uapi); err != nil {

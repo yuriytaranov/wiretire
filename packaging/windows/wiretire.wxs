@@ -15,6 +15,7 @@
     <Icon Id="WireTire.ico" SourceFile="$(var.BinDir)/wiretire.ico"/>
     <Property Id="ARPPRODUCTICON" Value="WireTire.ico"/>
     <Property Id="MSIUSEREALADMINDETECTION" Value="1"/>
+    <Property Id="REINSTALLMODE" Value="amus"/>
     <Property Id="INSTALLFOLDER" Secure="yes"/>
     <Property Id="CREATEDESKTOPSHORTCUT" Value="1" Secure="yes"/>
     <Property Id="LAUNCHAPPONEXIT" Value="1"/>

@@ -164,8 +164,8 @@ func ValidateEntryIPs(entries []string) ([]string, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("at least one allowed entry IPv4 address is required")
 	}
-	if len(entries) > 8 {
-		return nil, errors.New("too many allowed entry IPs (max 8)")
+	if len(entries) > 64 {
+		return nil, errors.New("too many allowed entry IPs (max 32)")
 	}
 	seen := make(map[string]struct{}, len(entries))
 	out := make([]string, 0, len(entries))
@@ -186,6 +186,9 @@ func ValidateEntryIPs(entries []string) ([]string, error) {
 			seen[s] = struct{}{}
 			out = append(out, s)
 		}
+	}
+	if len(out) > 32 {
+		return nil, errors.New("too many allowed entry IPs (max 32)")
 	}
 	return out, nil
 }

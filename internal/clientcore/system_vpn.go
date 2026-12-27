@@ -372,6 +372,10 @@ func (c *Core) allowedEntriesForHelper(extraEndpoints ...string) []string {
 	strictAllowed := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
 	ctrlEP := c.endpoint
 	profEPs := append([]string(nil), c.prof.Endpoints...)
+	var nodeEPs []string
+	for _, n := range c.nodes {
+		nodeEPs = append(nodeEPs, n.GetEndpoints()...)
+	}
 	c.mu.RUnlock()
 
 	extractIPv4 := func(raw string) string {
@@ -392,7 +396,7 @@ func (c *Core) allowedEntriesForHelper(extraEndpoints ...string) []string {
 	seen := make(map[string]bool)
 	var out []string
 	addCandidate := func(raw string) {
-		if len(out) >= 16 {
+		if len(out) >= 32 {
 			return
 		}
 		ipStr := extractIPv4(raw)
@@ -412,6 +416,9 @@ func (c *Core) allowedEntriesForHelper(extraEndpoints ...string) []string {
 		}
 		addCandidate(ctrlEP)
 		for _, ep := range profEPs {
+			addCandidate(ep)
+		}
+		for _, ep := range nodeEPs {
 			addCandidate(ep)
 		}
 		// Last-resort DNS resolution only when profile contained solely hostnames and zero IPv4 literals.
