@@ -303,9 +303,10 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 	if err != nil {
 		t.Fatalf("user connect SOCKS5: %v", err)
 	}
-	if sessSnap.VPNState != clientcore.VPNConnected || sessSnap.SocksPort != clientcore.DefaultSocksBasePort {
-		t.Fatalf("expected SOCKS5 port %d, got %+v", clientcore.DefaultSocksBasePort, sessSnap)
+	if sessSnap.VPNState != clientcore.VPNConnected || sessSnap.SocksPort < clientcore.DefaultSocksBasePort {
+		t.Fatalf("expected SOCKS5 port >= %d, got %+v", clientcore.DefaultSocksBasePort, sessSnap)
 	}
+	assignedSocksPort := sessSnap.SocksPort
 	_ = unregMgr.Close()
 
 	rebootMgr, err := Start(Options{
@@ -327,7 +328,7 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 		cs, serr := rebootCli.Status(ctx)
 		if serr == nil && cs.PrimarySystemRouteID == "work" {
 			for _, rs := range cs.Routes {
-				if rs.RouteID == "work" && rs.Mode == clientcore.ModeSOCKS5 && rs.VPNState == clientcore.VPNConnected && rs.SocksPort == clientcore.DefaultSocksBasePort && rs.IsPrimarySystem {
+				if rs.RouteID == "work" && rs.Mode == clientcore.ModeSOCKS5 && rs.VPNState == clientcore.VPNConnected && rs.SocksPort == assignedSocksPort && rs.IsPrimarySystem {
 					restored = true
 					break
 				}

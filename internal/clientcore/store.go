@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -117,7 +118,10 @@ func pickDefaultSocksPort(bindings map[string]model.LocalBinding, routeID string
 	}
 	for p := DefaultSocksBasePort; p < 65000; p++ {
 		if !used[p] {
-			return p
+			if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+				_ = ln.Close()
+				return p
+			}
 		}
 	}
 	return DefaultSocksBasePort

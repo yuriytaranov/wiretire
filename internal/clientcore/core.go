@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1106,6 +1107,17 @@ func (c *Core) Connect(ctx context.Context, req ConnectRequest) (RouteSessionSna
 		binding.Mode = model.ModeSystem
 		c.localCfg.PrimarySystemRouteID = routeID
 		c.localCfg.DesiredSystemRouteID = routeID
+		// Only ONE route at a time can own ModeSystem autostart; clear stale ModeSystem markers
+		// from previous routes so toggling secondary routes does not collide with the active Primary VPN.
+		for otherID, otherMode := range c.localCfg.AutostartModes {
+			if otherID != routeID && otherMode == ModeSystem {
+				delete(c.localCfg.AutostartModes, otherID)
+				if ob, ok := c.localCfg.Bindings[otherID]; ok && ob.SocksPort == 0 {
+					ob.Autostart = false
+					c.localCfg.Bindings[otherID] = ob
+				}
+			}
+		}
 		c.localCfg.AutostartModes[routeID] = ModeSystem
 		c.sysGen++
 	default:
@@ -1184,6 +1196,10 @@ func (c *Core) Connect(ctx context.Context, req ConnectRequest) (RouteSessionSna
 	}
 	if prevDone != nil {
 		<-prevDone
+	}
+	if runtime.GOOS == "windows" && mode == ModeSystem && (replacingOldRouteID != "" || prevDone != nil) {
+		// Allow Windows NDIS / Wintun session teardown to release the adapter cleanly before opening the replacement session.
+		time.Sleep(250 * time.Millisecond)
 	}
 
 	c.broadcastSnapshot()

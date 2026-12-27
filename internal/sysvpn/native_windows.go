@@ -22,6 +22,7 @@ const (
 	winIPUnicastIF           = 31
 	winIpDadStatePreferred   = 4
 	winErrObjectAlreadyExist = 5010
+	winSIOUDPConnReset       = 0x9800000C
 )
 
 var (
@@ -213,7 +214,43 @@ func configurePlatformTUNDirect(tunName, ipStr string, _ int) (bool, error) {
 	if ret != 0 {
 		return true, fmt.Errorf("CreateUnicastIpAddressEntry(%s/32 on %s if=%d): Win32 error %d", ip4.String(), tunName, ifIdx, ret)
 	}
+
+	// Wait briefly until Windows TCP/IP reports the new /32 IPv4 on the Wintun interface
+	// so subsequent route additions and tunnel DNS probes bind the tunnel source IP immediately.
+	confirmDeadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(confirmDeadline) {
+		if nif, err := net.InterfaceByIndex(int(ifIdx)); err == nil {
+			addrs, _ := nif.Addrs()
+			found := false
+			for _, a := range addrs {
+				if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP != nil && ipnet.IP.To4() != nil && ipnet.IP.To4().Equal(ip4) {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
 	return true, nil
+}
+
+func disableWindowsUDPConnReset(fd uintptr) {
+	var newBehavior uint32 = 0
+	var bytesReturned uint32
+	_ = windows.WSAIoctl(
+		windows.Handle(fd),
+		winSIOUDPConnReset,
+		(*byte)(unsafe.Pointer(&newBehavior)),
+		uint32(unsafe.Sizeof(newBehavior)),
+		nil,
+		0,
+		&bytesReturned,
+		nil,
+		0,
+	)
 }
 
 func bindWinSocketToInterface(c syscall.RawConn, ifIndex int) error {
@@ -236,6 +273,7 @@ func bindWinSocketToInterface(c syscall.RawConn, ifIndex int) error {
 func (windowsUnderlayDetector) OpenBoundUDP(_ context.Context, info UnderlayInfo, _ string, targetPort uint16) (*net.UDPConn, error) {
 	lc := net.ListenConfig{
 		Control: func(_, _ string, c syscall.RawConn) error {
+			_ = c.Control(disableWindowsUDPConnReset)
 			return bindWinSocketToInterface(c, info.InterfaceIndex)
 		},
 	}

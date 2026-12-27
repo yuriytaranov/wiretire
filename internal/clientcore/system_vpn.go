@@ -29,6 +29,7 @@ type systemAWGTunnel struct {
 	tun        *awg.Tunnel
 	markedBind *awg.MarkedUDPBind
 	verifyDNS  string
+	tunnelCIDR string
 }
 
 func (s *systemAWGTunnel) Dialer() socks5.TunnelDialer { return nil }
@@ -40,7 +41,7 @@ func (s *systemAWGTunnel) Verify(ctx context.Context, dnsServer, verifyURL strin
 		if domain == "" {
 			domain = "echo.lab.test"
 		}
-		if err := probeDNSOverOS(ctx, dnsServer, domain); err != nil {
+		if err := probeDNSOverOSWithSource(ctx, s.tunnelCIDR, dnsServer, domain); err != nil {
 			return "", fmt.Errorf("system TUN DNS verification (%s via %s): %w", domain, dnsServer, err)
 		}
 	}
@@ -61,7 +62,45 @@ func (s *systemAWGTunnel) Close() error {
 	return nil
 }
 
+func parseAssignedLocalTunnelIPv4(tunnelCIDR string) net.IP {
+	raw := strings.TrimSpace(tunnelCIDR)
+	if raw == "" {
+		return nil
+	}
+	if idx := strings.IndexByte(raw, '/'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	ip := net.ParseIP(raw).To4()
+	if ip == nil {
+		return nil
+	}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	for _, nif := range ifs {
+		addrs, _ := nif.Addrs()
+		for _, a := range addrs {
+			switch v := a.(type) {
+			case *net.IPNet:
+				if v.IP != nil && v.IP.To4() != nil && v.IP.To4().Equal(ip) {
+					return ip
+				}
+			case *net.IPAddr:
+				if v.IP != nil && v.IP.To4() != nil && v.IP.To4().Equal(ip) {
+					return ip
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
+	return probeDNSOverOSWithSource(ctx, "", dnsServer, domain)
+}
+
+func probeDNSOverOSWithSource(ctx context.Context, tunnelCIDR, dnsServer, domain string) error {
 	if !strings.Contains(dnsServer, ":") {
 		dnsServer = net.JoinHostPort(dnsServer, "53")
 	}
@@ -79,13 +118,6 @@ func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
 		q = append(q, []byte(lbl)...)
 	}
 	q = append(q, 0x00, 0x00, 0x01, 0x00, 0x01)
-
-	d := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := d.DialContext(ctx, "udp4", dnsServer)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
 
 	overallDeadline := time.Now().Add(4 * time.Second)
 	if dl, ok := ctx.Deadline(); ok {
@@ -106,12 +138,36 @@ func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
 			return ctx.Err()
 		}
 
-		tryDeadline := now.Add(450 * time.Millisecond)
+		tryDeadline := now.Add(550 * time.Millisecond)
 		if overallDeadline.Before(tryDeadline) {
 			tryDeadline = overallDeadline
 		}
+
+		// Re-dial on each retry attempt and bind explicitly to the assigned TUN local IPv4 when present.
+		// On Windows Wintun, an early dial at T=0ms before NDIS media-connect would otherwise pin the
+		// UDP socket permanently to the physical NIC source IP instead of the tunnel address.
+		d := net.Dialer{Timeout: 550 * time.Millisecond}
+		if srcIP := parseAssignedLocalTunnelIPv4(tunnelCIDR); srcIP != nil {
+			d.LocalAddr = &net.UDPAddr{IP: srcIP, Port: 0}
+		}
+		conn, derr := d.DialContext(ctx, "udp4", dnsServer)
+		if derr != nil && d.LocalAddr != nil {
+			d.LocalAddr = nil
+			conn, derr = d.DialContext(ctx, "udp4", dnsServer)
+		}
+		if derr != nil {
+			lastErr = derr
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+			}
+			continue
+		}
+
 		_ = conn.SetWriteDeadline(tryDeadline)
 		if _, werr := conn.Write(q); werr != nil {
+			_ = conn.Close()
 			lastErr = werr
 			select {
 			case <-ctx.Done():
@@ -121,6 +177,7 @@ func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
 			continue
 		}
 
+		matched := false
 		for {
 			_ = conn.SetReadDeadline(tryDeadline)
 			n, rerr := conn.Read(buf)
@@ -129,8 +186,13 @@ func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
 				break
 			}
 			if n >= 12 && binary.BigEndian.Uint16(buf[0:2]) == txID {
-				return nil
+				matched = true
+				break
 			}
+		}
+		_ = conn.Close()
+		if matched {
+			return nil
 		}
 	}
 }
@@ -657,6 +719,7 @@ func (c *Core) systemSessionSupervisor(
 			tun:        awgTun,
 			markedBind: markedBind,
 			verifyDNS:  verifyDNS,
+			tunnelCIDR: profResp.GetTunnelAddress(),
 		}
 
 		// Step 4: Apply policy routing (table 51820 + IPv6 unreachable).

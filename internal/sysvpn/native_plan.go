@@ -574,6 +574,20 @@ func (n *NativeController) PrepareKillSwitch(ctx context.Context, req HelperRequ
 		return HelperStatus{}, err
 	}
 
+	// On Windows route replacement/retry, clean up any previous Wintun split routes and stale /32 Exit DNS
+	// route BEFORE overwriting n.state so old Exit routes never linger across route switches.
+	if n.platform == "windows" && (n.state.RoutesApplied || n.state.DNSModified) {
+		prevTUN := n.state.TUNName
+		if prevTUN == "" {
+			prevTUN = windowsTUNName
+		}
+		_, _ = n.runner.Run(ctx, CommandSpec{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "0.0.0.0/1", fmt.Sprintf("interface=%s", prevTUN)}, Ignore: true})
+		_, _ = n.runner.Run(ctx, CommandSpec{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", "128.0.0.0/1", fmt.Sprintf("interface=%s", prevTUN)}, Ignore: true})
+		if n.state.DNSServer != "" {
+			_, _ = n.runner.Run(ctx, CommandSpec{Name: "netsh", Args: []string{"interface", "ipv4", "delete", "route", fmt.Sprintf("%s/32", n.state.DNSServer), fmt.Sprintf("interface=%s", prevTUN)}, Ignore: true})
+		}
+	}
+
 	// Persist journal BEFORE applying firewall/entry host routes so crash rollback is guaranteed.
 	n.state = PersistedNativeState{
 		Platform:       n.platform,

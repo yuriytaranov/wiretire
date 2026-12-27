@@ -14,6 +14,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -170,7 +171,7 @@ public:
         }
 
         StartPollingThread();
-        SetTimer(hwnd_, 1, 3500, nullptr);
+        SetTimer(hwnd_, 1, 1500, nullptr);
 
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -221,7 +222,9 @@ private:
     bool showTechDetails_ = false;
     JVal routeCheckReport_;
     bool checkingRoute_ = false;
+    mutable std::mutex busyMu_;
     std::set<std::string> busyRoutes_;
+    std::atomic<bool> pollInFlight_{false};
     std::map<std::string, std::string> prefModes_;
 
     // Editor draft
@@ -306,10 +309,24 @@ private:
         return (dpi > 0 ? static_cast<float>(dpi) : 96.0f) / 96.0f;
     }
 
+    bool IsRouteBusy(const std::string& key) const {
+        std::lock_guard<std::mutex> lk(busyMu_);
+        return busyRoutes_.count(key) > 0;
+    }
+
+    void SetRouteBusy(const std::string& key, bool busy) {
+        std::lock_guard<std::mutex> lk(busyMu_);
+        if (busy) busyRoutes_.insert(key);
+        else busyRoutes_.erase(key);
+    }
+
     // --- State & Tray Logic ---
 
     void StartPollingThread() {
+        bool expected = false;
+        if (!pollInFlight_.compare_exchange_strong(expected, true)) return;
         AsyncIpc([this]() {
+            struct Guard { std::atomic<bool>& f; ~Guard() { f.store(false); } } g{pollInFlight_};
             ipc_.EnsurePersistentServiceOnce();
             return ipc_.Request("GET", "/v1/desktop/state");
         }, true);
@@ -467,12 +484,12 @@ private:
 
     void SetPrimaryRoute(const std::string& routeId) {
         std::string key = routeId.empty() ? "_primary" : routeId;
-        busyRoutes_.insert(key);
+        SetRouteBusy(key, true);
         InvalidateRect(hwnd_, nullptr, FALSE);
         std::string body = "{\"route_id\":\"" + JsonEscape(routeId) + "\"}";
         AsyncIpc([this, key, body]() {
             auto r = ipc_.Request("POST", "/v1/desktop/route/primary", body);
-            busyRoutes_.erase(key);
+            SetRouteBusy(key, false);
             return r;
         });
     }
@@ -486,9 +503,14 @@ private:
             if (it->second == "socks5") return "socks5";
         }
         std::string am = route.str("autostart_mode");
-        if (am == "system" && canSys) return "system";
         if (am == "socks5") return "socks5";
-        if (canSys && st.str("system_vpn_route_id").empty() && route.i64("socks_port", 0) == 0) {
+        if (am == "system" && canSys) return "system";
+        // Default route toggle on desktop switches/starts System VPN when available (matching Android/macOS
+        // route switch expectation), unless the route was explicitly configured for SOCKS5.
+        if (canSys && route.i64("socks_port", 0) == 0) {
+            return "system";
+        }
+        if (canSys && st.str("system_vpn_route_id").empty()) {
             return "system";
         }
         return "socks5";
@@ -583,46 +605,49 @@ private:
         prefModes_[routeId] = "system";
         std::string curSys = st.str("system_vpn_route_id");
         bool rep = !curSys.empty() && curSys != routeId;
-        busyRoutes_.insert(routeId);
+        SetRouteBusy(routeId, true);
         InvalidateRect(hwnd_, nullptr, FALSE);
-        std::string body = "{\"route_ref\":\"" + JsonEscape(routeId) + "\",\"mode\":\"system\",\"replace\":" + (rep ? "true" : "false") + "}";
+        // Use a short 450ms initial wait_timeout so UI switches stay responsive and cancellable at any moment.
+        std::string body = "{\"route_ref\":\"" + JsonEscape(routeId) + "\",\"mode\":\"system\",\"replace\":" + (rep ? "true" : "false") + ",\"wait_timeout\":450000000}";
         AsyncIpc([this, routeId, body]() {
             auto r = ipc_.Request("POST", "/v1/connect", body);
-            busyRoutes_.erase(routeId);
+            SetRouteBusy(routeId, false);
             return r;
         });
     }
 
     void ConnectRouteSocks(const std::string& routeId, int port) {
         prefModes_[routeId] = "socks5";
-        busyRoutes_.insert(routeId);
+        SetRouteBusy(routeId, true);
         InvalidateRect(hwnd_, nullptr, FALSE);
-        std::string body = "{\"route_ref\":\"" + JsonEscape(routeId) + "\",\"mode\":\"socks5\",\"socks_port\":" + std::to_string(port) + "}";
+        std::string body = "{\"route_ref\":\"" + JsonEscape(routeId) + "\",\"mode\":\"socks5\",\"socks_port\":" + std::to_string(port) + ",\"wait_timeout\":450000000}";
         AsyncIpc([this, routeId, body]() {
             auto r = ipc_.Request("POST", "/v1/connect", body);
-            busyRoutes_.erase(routeId);
+            SetRouteBusy(routeId, false);
             return r;
         });
     }
 
     void DisconnectRoute(const std::string& routeId) {
-        busyRoutes_.insert(routeId);
+        SetRouteBusy(routeId, true);
         InvalidateRect(hwnd_, nullptr, FALSE);
         std::string body = "{\"route_ref\":\"" + JsonEscape(routeId) + "\"}";
         AsyncIpc([this, routeId, body]() {
             auto r = ipc_.Request("POST", "/v1/disconnect", body);
-            busyRoutes_.erase(routeId);
+            SetRouteBusy(routeId, false);
             return r;
         });
     }
 
     void ToggleRoutePrimary(const JVal& st, const JVal& r) {
         std::string rid = r.str("route_id");
-        if (busyRoutes_.count(rid)) return;
+        if (IsRouteBusy(rid)) return;
         bool active = r.str("mode", "off") != "off" && r.str("vpn_state", "off") != "off";
         if (active) {
             DisconnectRoute(rid);
         } else {
+            // Connecting from the main route switch when user wants VPN: if no SOCKS5 session is requested,
+            // switch/start System VPN cleanly (with replace=true if another System VPN was active).
             if (PreferredMode(st, r) == "system" && st.boolean("can_system_vpn")) {
                 ConnectRouteSystem(st, rid);
             } else {
@@ -1112,19 +1137,26 @@ private:
             std::string pVs = prim->str("vpn_state", "off");
             bool pSysOn = (pMode == "system" && pVs != "off");
             bool pSysConn = (pMode == "system" && pVs == "connected");
-            bool pBusy = busyRoutes_.count(primId) > 0 || (pMode == "system" && (pVs == "connecting" || pVs == "verifying"));
+            bool pBusy = IsRouteBusy(primId);
 
             std::wstring pSub = L"Весь трафик Windows · отключено";
             D2D1_COLOR_F pCol = HexColor(0xA2AFC2);
             const JVal& pPe = prim->at("problem_edge");
-            if (pSysOn && pPe.isObj()) {
+            if (pBusy && !pSysOn) {
+                pSub = L"Подключение…";
+                pCol = HexColor(0xFFCF84);
+            } else if (pSysOn && pPe.isObj()) {
                 pSub = L"Нет связи · " + Utf8ToWide(NodeLabel(st, pPe.str("source"))) + L" → " + Utf8ToWide(NodeLabel(st, pPe.str("destination")));
                 pCol = HexColor(0xFFAAA4);
             } else if (pMode == "system" && (pVs == "error" || pVs == "blocked")) {
                 pSub = Utf8ToWide(prim->str("last_error", "Ошибка подключения"));
                 pCol = HexColor(0xFFAAA4);
-            } else if (pMode == "system" && (pVs == "connecting" || pVs == "verifying" || pVs == "retrying")) {
-                pSub = (pVs == "retrying") ? L"Повтор подключения…" : L"Подключение…";
+            } else if (pMode == "system" && pVs == "retrying") {
+                std::string lerr = prim->str("last_error");
+                pSub = lerr.empty() ? L"Повтор подключения…" : (L"Повтор подключения · " + Utf8ToWide(lerr));
+                pCol = HexColor(0xFFCF84);
+            } else if (pMode == "system" && (pVs == "connecting" || pVs == "verifying")) {
+                pSub = L"Подключение…";
                 pCol = HexColor(0xFFCF84);
             } else if (pSysConn) {
                 pSub = L"Весь трафик Windows защищён";
@@ -1211,19 +1243,26 @@ private:
             std::string vs = r.str("vpn_state", "off");
             bool isActive = mode != "off" && vs != "off";
             bool isConn = isActive && vs == "connected";
-            bool isBusy = busyRoutes_.count(rid) > 0 || vs == "connecting" || vs == "verifying";
+            bool isBusy = IsRouteBusy(rid);
 
             std::wstring sub;
             D2D1_COLOR_F subCol = HexColor(0xA2AFC2);
             const JVal& pe = r.at("problem_edge");
-            if (isActive && pe.isObj()) {
+            if (isBusy && !isActive) {
+                sub = L"Подключение…";
+                subCol = HexColor(0xFFCF84);
+            } else if (isActive && pe.isObj()) {
                 sub = L"Нет связи · " + Utf8ToWide(NodeLabel(st, pe.str("source"))) + L" → " + Utf8ToWide(NodeLabel(st, pe.str("destination")));
                 subCol = HexColor(0xFFAAA4);
             } else if (vs == "error" || vs == "blocked") {
                 sub = Utf8ToWide(r.str("last_error", "Ошибка подключения"));
                 subCol = HexColor(0xFFAAA4);
-            } else if (vs == "connecting" || vs == "verifying" || vs == "retrying") {
-                sub = vs == "retrying" ? L"Повтор подключения…" : L"Подключение…";
+            } else if (vs == "retrying") {
+                std::string lerr = r.str("last_error");
+                sub = lerr.empty() ? L"Повтор подключения…" : (L"Повтор подключения · " + Utf8ToWide(lerr));
+                subCol = HexColor(0xFFCF84);
+            } else if (vs == "connecting" || vs == "verifying") {
+                sub = L"Подключение…";
                 subCol = HexColor(0xFFCF84);
             } else if (isConn && mode == "system") {
                 sub = L"Основной VPN";
@@ -1255,6 +1294,10 @@ private:
             auto rightMenu = [this, st, r, rid, name, canEdit, openDetail](POINT pt) {
                 HMENU cm = CreatePopupMenu();
                 AppendMenuW(cm, MF_STRING, 1, L"Сведения…");
+                if (st.boolean("can_system_vpn")) {
+                    AppendMenuW(cm, MF_STRING, 5, L"Подключить весь трафик Windows");
+                }
+                AppendMenuW(cm, MF_STRING, 6, (L"Подключить SOCKS5 (127.0.0.1:" + std::to_wstring(EffectiveSocksPort(st, r)) + L")").c_str());
                 AppendMenuW(cm, MF_STRING, 4, L"Назначить основным VPN");
                 if (canEdit) {
                     AppendMenuW(cm, MF_STRING, 2, L"Редактировать");
@@ -1264,6 +1307,8 @@ private:
                 int c = TrackPopupMenu(cm, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
                 DestroyMenu(cm);
                 if (c == 1) openDetail();
+                else if (c == 5) ConnectRouteSystem(st, rid);
+                else if (c == 6) ConnectRouteSocks(rid, EffectiveSocksPort(st, r));
                 else if (c == 4) SetPrimaryRoute(rid);
                 else if (c == 2) LoadRouteIntoEditor(st, r);
                 else if (c == 3) ConfirmAndDeleteRoute(rid, name);
@@ -1303,7 +1348,7 @@ private:
         bool isSys = mode == "system" && vs != "off";
         bool isSocks = mode == "socks5" && vs != "off";
         bool isActive = isSys || isSocks;
-        bool isBusy = busyRoutes_.count(rid) > 0;
+        bool isBusy = IsRouteBusy(rid);
         int sport = EffectiveSocksPort(st, route);
 
         // Hop path card
@@ -1317,16 +1362,20 @@ private:
             }
             hops.push_back({route.str("exit_id"), L"Выход"});
         }
-        float hopCardH = 54.0f + hops.size() * 32.0f;
+        std::string lastErr = route.str("last_error");
+        bool showErrRow = !lastErr.empty() && (vs == "error" || vs == "blocked" || vs == "retrying");
+        float hopCardH = 54.0f + hops.size() * 32.0f + (showErrRow ? 34.0f : 0.0f);
         FillRound(D2D1::RectF(x, y, x + w, y + hopCardH), 18.0f, HexColor(0x19232F));
-        DrawTxt(Utf8ToWide(name), fmtBodyBold_, D2D1::RectF(x + 16, y + 10, x + w - 140, y + 36), HexColor(0xF3F6FA));
+        DrawTxt(Utf8ToWide(name), fmtBodyBold_, D2D1::RectF(x + 16, y + 10, x + w - 160, y + 36), HexColor(0xF3F6FA));
 
         std::wstring stTxt = L"Отключено";
         D2D1_COLOR_F stCol = HexColor(0xA2AFC2);
         if (vs == "connected" && isSys) { stTxt = L"● Основной VPN"; stCol = HexColor(0x60E1B8); }
         else if (vs == "connected" && isSocks) { stTxt = L"● SOCKS5 :" + std::to_wstring(sport); stCol = HexColor(0x69D4FF); }
-        else if (isActive) { stTxt = L"Подключение…"; stCol = HexColor(0xFFCF84); }
-        DrawTxt(stTxt, fmtSection_, D2D1::RectF(x + w - 150, y + 10, x + w - 16, y + 36), stCol, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        else if (vs == "error" || vs == "blocked") { stTxt = L"Ошибка"; stCol = HexColor(0xFFAAA4); }
+        else if (vs == "retrying") { stTxt = L"Повтор…"; stCol = HexColor(0xFFCF84); }
+        else if (isActive || isBusy) { stTxt = L"Подключение…"; stCol = HexColor(0xFFCF84); }
+        DrawTxt(stTxt, fmtSection_, D2D1::RectF(x + w - 160, y + 10, x + w - 16, y + 36), stCol, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
         float hy = y + 44.0f;
         for (size_t i = 0; i < hops.size(); ++i) {
@@ -1339,6 +1388,9 @@ private:
             DrawTxt(hops[i].second, fmtSmall_, D2D1::RectF(x + w - 100, hy + 2, x + w - 16, hy + 22),
                     HexColor(0xA2AFC2), DWRITE_TEXT_ALIGNMENT_TRAILING);
             hy += 30.0f;
+        }
+        if (showErrRow) {
+            DrawTxt(Utf8ToWide(lastErr), fmtSmall_, D2D1::RectF(x + 16, hy + 2, x + w - 16, hy + 30), HexColor(0xFFAAA4));
         }
         y += hopCardH + 14.0f;
 
@@ -2656,7 +2708,7 @@ private:
             }
 
             case WM_TIMER:
-                AsyncIpc([this]() { return ipc_.Request("GET", "/v1/desktop/state"); }, true);
+                StartPollingThread();
                 return 0;
 
             case WM_WT_STATE_SYNC: {

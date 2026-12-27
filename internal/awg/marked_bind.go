@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 )
@@ -125,6 +127,13 @@ func (b *MarkedUDPBind) receiveIPv4(packets [][]byte, sizes []int, eps []conn.En
 			}
 			if errors.Is(err, net.ErrClosed) {
 				return 0, net.ErrClosed
+			}
+			// On Windows WinSock, unconnected UDP sockets can surface transient ICMP Port Unreachable
+			// as WSAECONNRESET / ECONNREFUSED where net.Error.Temporary() is false; ignore and keep receiving
+			// so amneziawg-go's RoutineReceiveIncoming never exits permanently on transient NAT/ICMP resets.
+			if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+				strings.Contains(strings.ToLower(err.Error()), "forcibly closed by the remote host") {
+				continue
 			}
 			return 0, err
 		}

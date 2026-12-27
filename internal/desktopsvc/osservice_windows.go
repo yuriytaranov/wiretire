@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -123,15 +124,39 @@ type winSCMHandler struct {
 	opts Options
 }
 
+func openRotatingServiceLog(logDir string) *os.File {
+	_ = os.MkdirAll(logDir, 0o700)
+	logPath := filepath.Join(logDir, "daemon.log")
+	if st, err := os.Stat(logPath); err == nil && st.Size() > 2*1024*1024 {
+		_ = os.Rename(logPath, logPath+".1")
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
 func (h *winSCMHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown
 	changes <- svc.Status{State: svc.StartPending}
 
 	go ensureWindowsOutboundFirewallRules("")
 
+	logDir := h.opts.ConfigDir
+	if strings.TrimSpace(logDir) == "" {
+		logDir = DefaultConfigDir(ServiceModeSystem)
+	}
+	logFile := openRotatingServiceLog(logDir)
+	if logFile != nil {
+		defer logFile.Close()
+		if h.opts.Logger == nil {
+			h.opts.Logger = slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		}
+	}
+
 	m, err := Start(h.opts)
 	if err != nil {
-		logDir := DefaultConfigDir(ServiceModeSystem)
 		_ = os.MkdirAll(logDir, 0o700)
 		_ = os.WriteFile(
 			filepath.Join(logDir, "service-error.log"),
