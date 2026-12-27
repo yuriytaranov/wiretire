@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Build separate Debian packages (wiretire-client and wiretire-server) for linux/amd64 and linux/arm64.
-# Must be run on a host with dpkg-deb (e.g. inside Lima Ubuntu VM via `make build-linux-deb`).
+# Includes CLI (wiretire + wiretirectl), Desktop GUI & System Tray (wiretire-desktop),
+# KDE Plasma Widget (org.wiretire.plasma), GNOME Shell Extension (wiretire@wiretire.io),
+# and both system-mode (wiretire.service + wiretire-syshelper.service) and user-mode (wiretire-daemon.service) systemd units.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="${WIRETIRE_VERSION:-0.1.0}"
@@ -16,7 +18,7 @@ build_arch_debs() {
   local arch="$1" # amd64 | arm64
   local bin_dir="${ROOT_DIR}/bin/linux-${arch}"
 
-  for b in wiretire wiretire-syshelper wiretire-server; do
+  for b in wiretire wiretirectl wiretire-desktop wiretire-syshelper wiretire-server; do
     if [[ ! -x "${bin_dir}/${b}" ]]; then
       echo "ERROR: missing binary ${bin_dir}/${b}; run make build-linux-${arch} first" >&2
       exit 1
@@ -32,10 +34,36 @@ build_arch_debs() {
     "${cli_pkg}/usr/lib/systemd/system" \
     "${cli_pkg}/usr/lib/systemd/user" \
     "${cli_pkg}/etc/wiretire" \
+    "${cli_pkg}/etc/xdg/autostart" \
+    "${cli_pkg}/usr/share/applications" \
+    "${cli_pkg}/usr/share/icons/hicolor/scalable/apps" \
+    "${cli_pkg}/usr/share/icons/hicolor/scalable/status" \
+    "${cli_pkg}/usr/share/icons/hicolor/48x48/apps" \
+    "${cli_pkg}/usr/share/icons/hicolor/128x128/apps" \
+    "${cli_pkg}/usr/share/icons/hicolor/256x256/apps" \
+    "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/contents/ui" \
+    "${cli_pkg}/usr/share/gnome-shell/extensions/wiretire@wiretire.io" \
     "${cli_pkg}/usr/share/doc/wiretire-client"
 
   install -m 0755 "${bin_dir}/wiretire" "${cli_pkg}/usr/bin/wiretire"
+  install -m 0755 "${bin_dir}/wiretirectl" "${cli_pkg}/usr/bin/wiretirectl"
+  install -m 0755 "${bin_dir}/wiretire-desktop" "${cli_pkg}/usr/bin/wiretire-desktop"
   install -m 0755 "${bin_dir}/wiretire-syshelper" "${cli_pkg}/usr/libexec/wiretire/wiretire-syshelper"
+
+  # Desktop launcher, XFCE/LXDE/LXQt tray autostart, icons (matching Android launcher & status glyph), KDE Plasma widget, and GNOME Shell extension:
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire.desktop" "${cli_pkg}/usr/share/applications/wiretire.desktop"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-tray.desktop" "${cli_pkg}/etc/xdg/autostart/wiretire-tray.desktop"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/apps/wiretire.svg"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-symbolic.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/apps/wiretire-symbolic.svg"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-symbolic.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/status/wiretire-symbolic.svg"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-active.svg" "${cli_pkg}/usr/share/icons/hicolor/scalable/status/wiretire-active.svg"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-48.png" "${cli_pkg}/usr/share/icons/hicolor/48x48/apps/wiretire.png"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-128.png" "${cli_pkg}/usr/share/icons/hicolor/128x128/apps/wiretire.png"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-256.png" "${cli_pkg}/usr/share/icons/hicolor/256x256/apps/wiretire.png"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/kde/org.wiretire.plasma/metadata.json" "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/metadata.json"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/kde/org.wiretire.plasma/contents/ui/main.qml" "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/contents/ui/main.qml"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/gnome/wiretire@wiretire.io/metadata.json" "${cli_pkg}/usr/share/gnome-shell/extensions/wiretire@wiretire.io/metadata.json"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/gnome/wiretire@wiretire.io/extension.js" "${cli_pkg}/usr/share/gnome-shell/extensions/wiretire@wiretire.io/extension.js"
 
   cat >"${cli_pkg}/etc/wiretire/syshelper.env" <<'EOF'
 # WireTire privileged Linux system VPN helper configuration.
@@ -48,6 +76,42 @@ WIRETIRE_DNS_MODE=auto
 WIRETIRE_EXTRA_ARGS=
 EOF
   chmod 0644 "${cli_pkg}/etc/wiretire/syshelper.env"
+
+  cat >"${cli_pkg}/etc/wiretire/client.env" <<'EOF'
+# WireTire System Client Service configuration (wiretire.service).
+# Runs at OS boot, listens on /run/wiretire/daemon.sock (group wiretire, mode 0660),
+# and restores autostart routes (System VPN and local SOCKS5 tunnels).
+WIRETIRE_CLIENT_DIR=/var/lib/wiretire/client
+WIRETIRE_ALLOWED_GROUP=wiretire
+WIRETIRE_CLIENT_EXTRA_ARGS=
+EOF
+  chmod 0644 "${cli_pkg}/etc/wiretire/client.env"
+
+  cat >"${cli_pkg}/usr/lib/systemd/system/wiretire.service" <<'EOF'
+[Unit]
+Description=WireTire System Client Service (AmneziaWG System VPN & Local SOCKS5 Tunnels)
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/wiretire/client.env
+RuntimeDirectory=wiretire
+RuntimeDirectoryMode=0755
+StateDirectory=wiretire
+StateDirectoryMode=0700
+ExecStart=/usr/bin/wiretire daemon --mode system \
+  --config-dir ${WIRETIRE_CLIENT_DIR} \
+  --allowed-group ${WIRETIRE_ALLOWED_GROUP} \
+  ${WIRETIRE_CLIENT_EXTRA_ARGS}
+ExecStop=/usr/bin/wiretire daemon stop --mode system --config-dir ${WIRETIRE_CLIENT_DIR}
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
 
   cat >"${cli_pkg}/usr/lib/systemd/system/wiretire-syshelper.service" <<'EOF'
 [Unit]
@@ -83,13 +147,13 @@ EOF
 
   cat >"${cli_pkg}/usr/lib/systemd/user/wiretire-daemon.service" <<'EOF'
 [Unit]
-Description=WireTire User Client Core Daemon (Control Plane, SOCKS5 & System VPN coordinator)
+Description=WireTire User Client Service (Control Plane, SOCKS5 & System VPN coordinator)
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/wiretire daemon
-ExecStop=/usr/bin/wiretire daemon stop
+ExecStart=/usr/bin/wiretire daemon --mode user
+ExecStop=/usr/bin/wiretire daemon stop --mode user
 Restart=on-failure
 RestartSec=3s
 
@@ -98,19 +162,32 @@ WantedBy=default.target
 EOF
 
   cat >"${cli_pkg}/usr/share/doc/wiretire-client/README.md" <<'EOF'
-# WireTire Linux Client (CLI)
+# WireTire Linux Client (Desktop GUI, Tray, KDE/GNOME Widgets & CLI)
 
-- Default profile directory: `~/.config/wiretire/default` (override with `--config-dir` or `WIRETIRE_CONFIG_DIR`)
-- User daemon systemd unit: `systemctl --user enable --now wiretire-daemon.service`
-- User daemon logs: `journalctl --user -u wiretire-daemon` (or `~/.config/wiretire/default/daemon.log`)
-- Privileged system VPN helper (only needed for `--system` mode; SOCKS5 works without it):
-  1. Add your user to group `wiretire`: `sudo usermod -aG wiretire $USER` (re-login or `newgrp wiretire`)
-  2. Enable helper: `sudo systemctl enable --now wiretire-syshelper.service`
-- Route autostart on daemon startup (`wiretire connect work --socks 1081 --autostart`) is configured separately from boot-time service start (`systemctl --user enable wiretire-daemon.service`).
+## Service modes
+- System mode (starts on OS boot, restores System VPN & SOCKS5 routes automatically):
+    sudo usermod -aG wiretire $USER
+    sudo wiretirectl --system unit enable
+- User mode (unprivileged per-user service for SOCKS5 tunnels; or with wiretire-syshelper):
+    wiretirectl --user unit enable
+
+## Control via Unix socket (`wiretirectl`)
+    wiretirectl status
+    wiretirectl connect work --system
+    wiretirectl connect dev --socks 23480 --autostart
+    wiretirectl disconnect work
+    wiretirectl unit status
+
+## Desktop GUI & Widgets
+- GUI / XFCE / LXDE / LXQt tray: `wiretire-desktop`
+- GNOME Shell extension: `gnome-extensions enable wiretire@wiretire.io`
+- KDE Plasma widget: Add Widget -> `WireTire` (`org.wiretire.plasma`)
 EOF
 
   cat >"${cli_pkg}/DEBIAN/conffiles" <<'EOF'
 /etc/wiretire/syshelper.env
+/etc/wiretire/client.env
+/etc/xdg/autostart/wiretire-tray.desktop
 EOF
 
   cat >"${cli_pkg}/DEBIAN/control" <<EOF
@@ -120,12 +197,13 @@ Section: net
 Priority: optional
 Architecture: ${arch}
 Depends: iproute2, nftables
-Recommends: systemd
+Recommends: systemd, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1
+Suggests: gir1.2-webkit2-4.1
 Maintainer: WireTire Project <wiretire@local>
-Description: WireTire headless Linux CLI client, user daemon, and narrow system VPN helper
+Description: WireTire Linux desktop client, tray, KDE/GNOME widgets, wiretirectl, and service
  Self-hosted manual-route AmneziaWG client supporting simultaneous local loopback
- SOCKS5 proxies and an optional Linux system VPN via a narrow SO_PEERCRED helper.
- Installing this package does not start a server or modify host network settings.
+ SOCKS5 proxies and an OS-wide Linux system VPN, with systemd system/user services,
+ Unix-socket CLI (wiretirectl), system tray, KDE Plasma widget, and GNOME extension.
 EOF
 
   cat >"${cli_pkg}/DEBIAN/postinst" <<'EOF'
@@ -134,10 +212,19 @@ set -e
 if ! getent group wiretire >/dev/null 2>&1; then
   groupadd --system wiretire || true
 fi
-mkdir -p /var/lib/wiretire
-chmod 0700 /var/lib/wiretire
+# Automatically grant local WireTire IPC socket access to the installing desktop user
+INSTALL_USER="${SUDO_USER:-}"
+if [ -z "$INSTALL_USER" ] && [ -n "${PKEXEC_UID:-}" ]; then
+  INSTALL_USER="$(getent passwd "$PKEXEC_UID" 2>/dev/null | cut -d: -f1 || true)"
+fi
+if [ -n "$INSTALL_USER" ] && [ "$INSTALL_USER" != "root" ] && id "$INSTALL_USER" >/dev/null 2>&1; then
+  usermod -aG wiretire "$INSTALL_USER" >/dev/null 2>&1 || true
+fi
+mkdir -p /var/lib/wiretire /var/lib/wiretire/client
+chmod 0700 /var/lib/wiretire /var/lib/wiretire/client
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now wiretire.service >/dev/null 2>&1 || true
   if systemctl is-active --quiet wiretire-syshelper.service; then
     systemctl restart wiretire-syshelper.service >/dev/null 2>&1 || true
   fi
@@ -151,10 +238,12 @@ EOF
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl stop wiretire.service >/dev/null 2>&1 || true
+    systemctl disable wiretire.service >/dev/null 2>&1 || true
     systemctl stop wiretire-syshelper.service >/dev/null 2>&1 || true
     systemctl disable wiretire-syshelper.service >/dev/null 2>&1 || true
   fi
-  # Clean up ONLY WireTire-owned network objects if a system VPN was still active (never touch foreign rules!).
+  # Clean up ONLY WireTire-owned network objects if a system VPN was still active.
   if ip link show dev wt0 >/dev/null 2>&1; then
     if command -v resolvectl >/dev/null 2>&1; then
       resolvectl revert wt0 >/dev/null 2>&1 || true
@@ -202,12 +291,10 @@ EOF
 
   cat >"${srv_pkg}/etc/wiretire/server.env" <<'EOF'
 # WireTire Server Node configuration.
-# Initialize first with `wiretire-server --init ...` or join with `wiretire-server --join ...`,
-# then configure flags below and run `systemctl enable --now wiretire-server.service`.
 GOMEMLIMIT=128MiB
 WIRETIRE_DATA_DIR=/var/lib/wiretire-server
-WIRETIRE_LISTEN=0.0.0.0:7443
-WIRETIRE_RAFT_LISTEN=0.0.0.0:7444
+WIRETIRE_LISTEN=0.0.0.0:27443
+WIRETIRE_RAFT_LISTEN=0.0.0.0:27444
 WIRETIRE_RAFT_ADDR=
 WIRETIRE_RELAY_BIND_IP=0.0.0.0
 WIRETIRE_SERVER_EXTRA_ARGS=--enable-dataplane

@@ -378,6 +378,13 @@ message ReauthorizeDeviceResponse {
   WriteAck ack = 1;
   bytes signed_cert_pem = 2;
 }
+message DeleteDeviceRequest {
+  WriteHeader header = 1;
+  string device_id = 2;
+}
+message DeleteDeviceResponse {
+  WriteAck ack = 1;
+}
 
 service DevicesService {
   rpc ListOwn(ListDevicesRequest) returns (ListDevicesResponse);
@@ -385,6 +392,7 @@ service DevicesService {
   rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
   rpc RenewIdentity(RenewIdentityRequest) returns (RenewIdentityResponse);
   rpc ReauthorizeDevice(ReauthorizeDeviceRequest) returns (ReauthorizeDeviceResponse);
+  rpc DeleteDevice(DeleteDeviceRequest) returns (DeleteDeviceResponse);
 }
 
 // --- NodesService ---

@@ -3483,6 +3483,102 @@ func (x *ReauthorizeDeviceResponse) GetSignedCertPem() []byte {
 	return nil
 }
 
+type DeleteDeviceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Header        *WriteHeader           `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
+	DeviceId      string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteDeviceRequest) Reset() {
+	*x = DeleteDeviceRequest{}
+	mi := &file_wiretire_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteDeviceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteDeviceRequest) ProtoMessage() {}
+
+func (x *DeleteDeviceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wiretire_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteDeviceRequest.ProtoReflect.Descriptor instead.
+func (*DeleteDeviceRequest) Descriptor() ([]byte, []int) {
+	return file_wiretire_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *DeleteDeviceRequest) GetHeader() *WriteHeader {
+	if x != nil {
+		return x.Header
+	}
+	return nil
+}
+
+func (x *DeleteDeviceRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+type DeleteDeviceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ack           *WriteAck              `protobuf:"bytes,1,opt,name=ack,proto3" json:"ack,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteDeviceResponse) Reset() {
+	*x = DeleteDeviceResponse{}
+	mi := &file_wiretire_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteDeviceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteDeviceResponse) ProtoMessage() {}
+
+func (x *DeleteDeviceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wiretire_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteDeviceResponse.ProtoReflect.Descriptor instead.
+func (*DeleteDeviceResponse) Descriptor() ([]byte, []int) {
+	return file_wiretire_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *DeleteDeviceResponse) GetAck() *WriteAck {
+	if x != nil {
+		return x.Ack
+	}
+	return nil
+}
+
 // --- NodesService ---
 type ListNodesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3492,7 +3588,7 @@ type ListNodesRequest struct {
 
 func (x *ListNodesRequest) Reset() {
 	*x = ListNodesRequest{}
-	mi := &file_wiretire_proto_msgTypes[41]
+	mi := &file_wiretire_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3504,7 +3600,7 @@ func (x *ListNodesRequest) String() string {
 func (*ListNodesRequest) ProtoMessage() {}
 
 func (x *ListNodesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[41]
+	mi := &file_wiretire_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3517,7 +3613,7 @@ func (x *ListNodesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNodesRequest.ProtoReflect.Descriptor instead.
 func (*ListNodesRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{41}
+	return file_wiretire_proto_rawDescGZIP(), []int{43}
 }
 
 type ListNodesResponse struct {
@@ -3530,7 +3626,7 @@ type ListNodesResponse struct {
 
 func (x *ListNodesResponse) Reset() {
 	*x = ListNodesResponse{}
-	mi := &file_wiretire_proto_msgTypes[42]
+	mi := &file_wiretire_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3542,7 +3638,7 @@ func (x *ListNodesResponse) String() string {
 func (*ListNodesResponse) ProtoMessage() {}
 
 func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[42]
+	mi := &file_wiretire_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3555,7 +3651,7 @@ func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNodesResponse.ProtoReflect.Descriptor instead.
 func (*ListNodesResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{42}
+	return file_wiretire_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ListNodesResponse) GetMeta() *ReadMeta {
@@ -3581,7 +3677,7 @@ type GetNodeRequest struct {
 
 func (x *GetNodeRequest) Reset() {
 	*x = GetNodeRequest{}
-	mi := &file_wiretire_proto_msgTypes[43]
+	mi := &file_wiretire_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3593,7 +3689,7 @@ func (x *GetNodeRequest) String() string {
 func (*GetNodeRequest) ProtoMessage() {}
 
 func (x *GetNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[43]
+	mi := &file_wiretire_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3606,7 +3702,7 @@ func (x *GetNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeRequest.ProtoReflect.Descriptor instead.
 func (*GetNodeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{43}
+	return file_wiretire_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetNodeRequest) GetNodeId() string {
@@ -3626,7 +3722,7 @@ type GetNodeResponse struct {
 
 func (x *GetNodeResponse) Reset() {
 	*x = GetNodeResponse{}
-	mi := &file_wiretire_proto_msgTypes[44]
+	mi := &file_wiretire_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3638,7 +3734,7 @@ func (x *GetNodeResponse) String() string {
 func (*GetNodeResponse) ProtoMessage() {}
 
 func (x *GetNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[44]
+	mi := &file_wiretire_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3651,7 +3747,7 @@ func (x *GetNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeResponse.ProtoReflect.Descriptor instead.
 func (*GetNodeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{44}
+	return file_wiretire_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *GetNodeResponse) GetMeta() *ReadMeta {
@@ -3679,7 +3775,7 @@ type SetNodeEnabledRequest struct {
 
 func (x *SetNodeEnabledRequest) Reset() {
 	*x = SetNodeEnabledRequest{}
-	mi := &file_wiretire_proto_msgTypes[45]
+	mi := &file_wiretire_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3691,7 +3787,7 @@ func (x *SetNodeEnabledRequest) String() string {
 func (*SetNodeEnabledRequest) ProtoMessage() {}
 
 func (x *SetNodeEnabledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[45]
+	mi := &file_wiretire_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3704,7 +3800,7 @@ func (x *SetNodeEnabledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNodeEnabledRequest.ProtoReflect.Descriptor instead.
 func (*SetNodeEnabledRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{45}
+	return file_wiretire_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *SetNodeEnabledRequest) GetHeader() *WriteHeader {
@@ -3738,7 +3834,7 @@ type SetNodeEnabledResponse struct {
 
 func (x *SetNodeEnabledResponse) Reset() {
 	*x = SetNodeEnabledResponse{}
-	mi := &file_wiretire_proto_msgTypes[46]
+	mi := &file_wiretire_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3750,7 +3846,7 @@ func (x *SetNodeEnabledResponse) String() string {
 func (*SetNodeEnabledResponse) ProtoMessage() {}
 
 func (x *SetNodeEnabledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[46]
+	mi := &file_wiretire_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3763,7 +3859,7 @@ func (x *SetNodeEnabledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNodeEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetNodeEnabledResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{46}
+	return file_wiretire_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SetNodeEnabledResponse) GetAck() *WriteAck {
@@ -3790,7 +3886,7 @@ type JoinNodeRequest struct {
 
 func (x *JoinNodeRequest) Reset() {
 	*x = JoinNodeRequest{}
-	mi := &file_wiretire_proto_msgTypes[47]
+	mi := &file_wiretire_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3802,7 +3898,7 @@ func (x *JoinNodeRequest) String() string {
 func (*JoinNodeRequest) ProtoMessage() {}
 
 func (x *JoinNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[47]
+	mi := &file_wiretire_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3815,7 +3911,7 @@ func (x *JoinNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinNodeRequest.ProtoReflect.Descriptor instead.
 func (*JoinNodeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{47}
+	return file_wiretire_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *JoinNodeRequest) GetHeader() *WriteHeader {
@@ -3841,7 +3937,7 @@ type JoinNodeResponse struct {
 
 func (x *JoinNodeResponse) Reset() {
 	*x = JoinNodeResponse{}
-	mi := &file_wiretire_proto_msgTypes[48]
+	mi := &file_wiretire_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3853,7 +3949,7 @@ func (x *JoinNodeResponse) String() string {
 func (*JoinNodeResponse) ProtoMessage() {}
 
 func (x *JoinNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[48]
+	mi := &file_wiretire_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3866,7 +3962,7 @@ func (x *JoinNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinNodeResponse.ProtoReflect.Descriptor instead.
 func (*JoinNodeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{48}
+	return file_wiretire_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *JoinNodeResponse) GetAck() *WriteAck {
@@ -3887,7 +3983,7 @@ type RemoveNodeRequest struct {
 
 func (x *RemoveNodeRequest) Reset() {
 	*x = RemoveNodeRequest{}
-	mi := &file_wiretire_proto_msgTypes[49]
+	mi := &file_wiretire_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3899,7 +3995,7 @@ func (x *RemoveNodeRequest) String() string {
 func (*RemoveNodeRequest) ProtoMessage() {}
 
 func (x *RemoveNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[49]
+	mi := &file_wiretire_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3912,7 +4008,7 @@ func (x *RemoveNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveNodeRequest.ProtoReflect.Descriptor instead.
 func (*RemoveNodeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{49}
+	return file_wiretire_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *RemoveNodeRequest) GetHeader() *WriteHeader {
@@ -3946,7 +4042,7 @@ type RemoveNodeResponse struct {
 
 func (x *RemoveNodeResponse) Reset() {
 	*x = RemoveNodeResponse{}
-	mi := &file_wiretire_proto_msgTypes[50]
+	mi := &file_wiretire_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3958,7 +4054,7 @@ func (x *RemoveNodeResponse) String() string {
 func (*RemoveNodeResponse) ProtoMessage() {}
 
 func (x *RemoveNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[50]
+	mi := &file_wiretire_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3971,7 +4067,7 @@ func (x *RemoveNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveNodeResponse.ProtoReflect.Descriptor instead.
 func (*RemoveNodeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{50}
+	return file_wiretire_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RemoveNodeResponse) GetAck() *WriteAck {
@@ -3997,7 +4093,7 @@ type ListRoutesRequest struct {
 
 func (x *ListRoutesRequest) Reset() {
 	*x = ListRoutesRequest{}
-	mi := &file_wiretire_proto_msgTypes[51]
+	mi := &file_wiretire_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4009,7 +4105,7 @@ func (x *ListRoutesRequest) String() string {
 func (*ListRoutesRequest) ProtoMessage() {}
 
 func (x *ListRoutesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[51]
+	mi := &file_wiretire_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4022,7 +4118,7 @@ func (x *ListRoutesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutesRequest.ProtoReflect.Descriptor instead.
 func (*ListRoutesRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{51}
+	return file_wiretire_proto_rawDescGZIP(), []int{53}
 }
 
 type ListRoutesResponse struct {
@@ -4035,7 +4131,7 @@ type ListRoutesResponse struct {
 
 func (x *ListRoutesResponse) Reset() {
 	*x = ListRoutesResponse{}
-	mi := &file_wiretire_proto_msgTypes[52]
+	mi := &file_wiretire_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4047,7 +4143,7 @@ func (x *ListRoutesResponse) String() string {
 func (*ListRoutesResponse) ProtoMessage() {}
 
 func (x *ListRoutesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[52]
+	mi := &file_wiretire_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4060,7 +4156,7 @@ func (x *ListRoutesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutesResponse.ProtoReflect.Descriptor instead.
 func (*ListRoutesResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{52}
+	return file_wiretire_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ListRoutesResponse) GetMeta() *ReadMeta {
@@ -4087,7 +4183,7 @@ type GetRevisionRequest struct {
 
 func (x *GetRevisionRequest) Reset() {
 	*x = GetRevisionRequest{}
-	mi := &file_wiretire_proto_msgTypes[53]
+	mi := &file_wiretire_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4099,7 +4195,7 @@ func (x *GetRevisionRequest) String() string {
 func (*GetRevisionRequest) ProtoMessage() {}
 
 func (x *GetRevisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[53]
+	mi := &file_wiretire_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4112,7 +4208,7 @@ func (x *GetRevisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRevisionRequest.ProtoReflect.Descriptor instead.
 func (*GetRevisionRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{53}
+	return file_wiretire_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GetRevisionRequest) GetRouteId() string {
@@ -4140,7 +4236,7 @@ type GetRevisionResponse struct {
 
 func (x *GetRevisionResponse) Reset() {
 	*x = GetRevisionResponse{}
-	mi := &file_wiretire_proto_msgTypes[54]
+	mi := &file_wiretire_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4152,7 +4248,7 @@ func (x *GetRevisionResponse) String() string {
 func (*GetRevisionResponse) ProtoMessage() {}
 
 func (x *GetRevisionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[54]
+	mi := &file_wiretire_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4165,7 +4261,7 @@ func (x *GetRevisionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRevisionResponse.ProtoReflect.Descriptor instead.
 func (*GetRevisionResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{54}
+	return file_wiretire_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *GetRevisionResponse) GetMeta() *ReadMeta {
@@ -4199,7 +4295,7 @@ type ValidateRouteRequest struct {
 
 func (x *ValidateRouteRequest) Reset() {
 	*x = ValidateRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[55]
+	mi := &file_wiretire_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4211,7 +4307,7 @@ func (x *ValidateRouteRequest) String() string {
 func (*ValidateRouteRequest) ProtoMessage() {}
 
 func (x *ValidateRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[55]
+	mi := &file_wiretire_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4224,7 +4320,7 @@ func (x *ValidateRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateRouteRequest.ProtoReflect.Descriptor instead.
 func (*ValidateRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{55}
+	return file_wiretire_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ValidateRouteRequest) GetDraft() *RouteRevision {
@@ -4252,7 +4348,7 @@ type ValidateRouteResponse struct {
 
 func (x *ValidateRouteResponse) Reset() {
 	*x = ValidateRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[56]
+	mi := &file_wiretire_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4264,7 +4360,7 @@ func (x *ValidateRouteResponse) String() string {
 func (*ValidateRouteResponse) ProtoMessage() {}
 
 func (x *ValidateRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[56]
+	mi := &file_wiretire_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4277,7 +4373,7 @@ func (x *ValidateRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateRouteResponse.ProtoReflect.Descriptor instead.
 func (*ValidateRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{56}
+	return file_wiretire_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ValidateRouteResponse) GetValid() bool {
@@ -4314,7 +4410,7 @@ type SaveRouteRequest struct {
 
 func (x *SaveRouteRequest) Reset() {
 	*x = SaveRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[57]
+	mi := &file_wiretire_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4326,7 +4422,7 @@ func (x *SaveRouteRequest) String() string {
 func (*SaveRouteRequest) ProtoMessage() {}
 
 func (x *SaveRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[57]
+	mi := &file_wiretire_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4339,7 +4435,7 @@ func (x *SaveRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRouteRequest.ProtoReflect.Descriptor instead.
 func (*SaveRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{57}
+	return file_wiretire_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SaveRouteRequest) GetHeader() *WriteHeader {
@@ -4387,7 +4483,7 @@ type SaveRouteResponse struct {
 
 func (x *SaveRouteResponse) Reset() {
 	*x = SaveRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[58]
+	mi := &file_wiretire_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4399,7 +4495,7 @@ func (x *SaveRouteResponse) String() string {
 func (*SaveRouteResponse) ProtoMessage() {}
 
 func (x *SaveRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[58]
+	mi := &file_wiretire_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4412,7 +4508,7 @@ func (x *SaveRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRouteResponse.ProtoReflect.Descriptor instead.
 func (*SaveRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{58}
+	return file_wiretire_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *SaveRouteResponse) GetAck() *WriteAck {
@@ -4440,7 +4536,7 @@ type PrepareRouteRequest struct {
 
 func (x *PrepareRouteRequest) Reset() {
 	*x = PrepareRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[59]
+	mi := &file_wiretire_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4452,7 +4548,7 @@ func (x *PrepareRouteRequest) String() string {
 func (*PrepareRouteRequest) ProtoMessage() {}
 
 func (x *PrepareRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[59]
+	mi := &file_wiretire_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4465,7 +4561,7 @@ func (x *PrepareRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareRouteRequest.ProtoReflect.Descriptor instead.
 func (*PrepareRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{59}
+	return file_wiretire_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *PrepareRouteRequest) GetHeader() *WriteHeader {
@@ -4499,7 +4595,7 @@ type PrepareRouteResponse struct {
 
 func (x *PrepareRouteResponse) Reset() {
 	*x = PrepareRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[60]
+	mi := &file_wiretire_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4511,7 +4607,7 @@ func (x *PrepareRouteResponse) String() string {
 func (*PrepareRouteResponse) ProtoMessage() {}
 
 func (x *PrepareRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[60]
+	mi := &file_wiretire_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4524,7 +4620,7 @@ func (x *PrepareRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareRouteResponse.ProtoReflect.Descriptor instead.
 func (*PrepareRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{60}
+	return file_wiretire_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *PrepareRouteResponse) GetAck() *WriteAck {
@@ -4552,7 +4648,7 @@ type PublishRouteRequest struct {
 
 func (x *PublishRouteRequest) Reset() {
 	*x = PublishRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[61]
+	mi := &file_wiretire_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4564,7 +4660,7 @@ func (x *PublishRouteRequest) String() string {
 func (*PublishRouteRequest) ProtoMessage() {}
 
 func (x *PublishRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[61]
+	mi := &file_wiretire_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4577,7 +4673,7 @@ func (x *PublishRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishRouteRequest.ProtoReflect.Descriptor instead.
 func (*PublishRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{61}
+	return file_wiretire_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *PublishRouteRequest) GetHeader() *WriteHeader {
@@ -4610,7 +4706,7 @@ type PublishRouteResponse struct {
 
 func (x *PublishRouteResponse) Reset() {
 	*x = PublishRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[62]
+	mi := &file_wiretire_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4622,7 +4718,7 @@ func (x *PublishRouteResponse) String() string {
 func (*PublishRouteResponse) ProtoMessage() {}
 
 func (x *PublishRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[62]
+	mi := &file_wiretire_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4635,7 +4731,7 @@ func (x *PublishRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishRouteResponse.ProtoReflect.Descriptor instead.
 func (*PublishRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{62}
+	return file_wiretire_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *PublishRouteResponse) GetAck() *WriteAck {
@@ -4655,7 +4751,7 @@ type GrantRouteRequest struct {
 
 func (x *GrantRouteRequest) Reset() {
 	*x = GrantRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[63]
+	mi := &file_wiretire_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4667,7 +4763,7 @@ func (x *GrantRouteRequest) String() string {
 func (*GrantRouteRequest) ProtoMessage() {}
 
 func (x *GrantRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[63]
+	mi := &file_wiretire_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4680,7 +4776,7 @@ func (x *GrantRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantRouteRequest.ProtoReflect.Descriptor instead.
 func (*GrantRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{63}
+	return file_wiretire_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *GrantRouteRequest) GetHeader() *WriteHeader {
@@ -4706,7 +4802,7 @@ type GrantRouteResponse struct {
 
 func (x *GrantRouteResponse) Reset() {
 	*x = GrantRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[64]
+	mi := &file_wiretire_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4718,7 +4814,7 @@ func (x *GrantRouteResponse) String() string {
 func (*GrantRouteResponse) ProtoMessage() {}
 
 func (x *GrantRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[64]
+	mi := &file_wiretire_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4731,7 +4827,7 @@ func (x *GrantRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantRouteResponse.ProtoReflect.Descriptor instead.
 func (*GrantRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{64}
+	return file_wiretire_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *GrantRouteResponse) GetAck() *WriteAck {
@@ -4752,7 +4848,7 @@ type RetireRouteRequest struct {
 
 func (x *RetireRouteRequest) Reset() {
 	*x = RetireRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[65]
+	mi := &file_wiretire_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4764,7 +4860,7 @@ func (x *RetireRouteRequest) String() string {
 func (*RetireRouteRequest) ProtoMessage() {}
 
 func (x *RetireRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[65]
+	mi := &file_wiretire_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4777,7 +4873,7 @@ func (x *RetireRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetireRouteRequest.ProtoReflect.Descriptor instead.
 func (*RetireRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{65}
+	return file_wiretire_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *RetireRouteRequest) GetHeader() *WriteHeader {
@@ -4810,7 +4906,7 @@ type RetireRouteResponse struct {
 
 func (x *RetireRouteResponse) Reset() {
 	*x = RetireRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[66]
+	mi := &file_wiretire_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4822,7 +4918,7 @@ func (x *RetireRouteResponse) String() string {
 func (*RetireRouteResponse) ProtoMessage() {}
 
 func (x *RetireRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[66]
+	mi := &file_wiretire_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4835,7 +4931,7 @@ func (x *RetireRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetireRouteResponse.ProtoReflect.Descriptor instead.
 func (*RetireRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{66}
+	return file_wiretire_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *RetireRouteResponse) GetAck() *WriteAck {
@@ -4856,7 +4952,7 @@ type RenameRouteRequest struct {
 
 func (x *RenameRouteRequest) Reset() {
 	*x = RenameRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[67]
+	mi := &file_wiretire_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4868,7 +4964,7 @@ func (x *RenameRouteRequest) String() string {
 func (*RenameRouteRequest) ProtoMessage() {}
 
 func (x *RenameRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[67]
+	mi := &file_wiretire_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4881,7 +4977,7 @@ func (x *RenameRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenameRouteRequest.ProtoReflect.Descriptor instead.
 func (*RenameRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{67}
+	return file_wiretire_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *RenameRouteRequest) GetHeader() *WriteHeader {
@@ -4914,7 +5010,7 @@ type RenameRouteResponse struct {
 
 func (x *RenameRouteResponse) Reset() {
 	*x = RenameRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[68]
+	mi := &file_wiretire_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4926,7 +5022,7 @@ func (x *RenameRouteResponse) String() string {
 func (*RenameRouteResponse) ProtoMessage() {}
 
 func (x *RenameRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[68]
+	mi := &file_wiretire_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4939,7 +5035,7 @@ func (x *RenameRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenameRouteResponse.ProtoReflect.Descriptor instead.
 func (*RenameRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{68}
+	return file_wiretire_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *RenameRouteResponse) GetAck() *WriteAck {
@@ -4959,7 +5055,7 @@ type DeleteRouteRequest struct {
 
 func (x *DeleteRouteRequest) Reset() {
 	*x = DeleteRouteRequest{}
-	mi := &file_wiretire_proto_msgTypes[69]
+	mi := &file_wiretire_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4971,7 +5067,7 @@ func (x *DeleteRouteRequest) String() string {
 func (*DeleteRouteRequest) ProtoMessage() {}
 
 func (x *DeleteRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[69]
+	mi := &file_wiretire_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4984,7 +5080,7 @@ func (x *DeleteRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRouteRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRouteRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{69}
+	return file_wiretire_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DeleteRouteRequest) GetHeader() *WriteHeader {
@@ -5010,7 +5106,7 @@ type DeleteRouteResponse struct {
 
 func (x *DeleteRouteResponse) Reset() {
 	*x = DeleteRouteResponse{}
-	mi := &file_wiretire_proto_msgTypes[70]
+	mi := &file_wiretire_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5022,7 +5118,7 @@ func (x *DeleteRouteResponse) String() string {
 func (*DeleteRouteResponse) ProtoMessage() {}
 
 func (x *DeleteRouteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[70]
+	mi := &file_wiretire_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5035,7 +5131,7 @@ func (x *DeleteRouteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRouteResponse.ProtoReflect.Descriptor instead.
 func (*DeleteRouteResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{70}
+	return file_wiretire_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *DeleteRouteResponse) GetAck() *WriteAck {
@@ -5058,7 +5154,7 @@ type GetPreparedProfileRequest struct {
 
 func (x *GetPreparedProfileRequest) Reset() {
 	*x = GetPreparedProfileRequest{}
-	mi := &file_wiretire_proto_msgTypes[71]
+	mi := &file_wiretire_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5070,7 +5166,7 @@ func (x *GetPreparedProfileRequest) String() string {
 func (*GetPreparedProfileRequest) ProtoMessage() {}
 
 func (x *GetPreparedProfileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[71]
+	mi := &file_wiretire_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5083,7 +5179,7 @@ func (x *GetPreparedProfileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPreparedProfileRequest.ProtoReflect.Descriptor instead.
 func (*GetPreparedProfileRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{71}
+	return file_wiretire_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *GetPreparedProfileRequest) GetRouteId() string {
@@ -5131,7 +5227,7 @@ type GetPreparedProfileResponse struct {
 
 func (x *GetPreparedProfileResponse) Reset() {
 	*x = GetPreparedProfileResponse{}
-	mi := &file_wiretire_proto_msgTypes[72]
+	mi := &file_wiretire_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5143,7 +5239,7 @@ func (x *GetPreparedProfileResponse) String() string {
 func (*GetPreparedProfileResponse) ProtoMessage() {}
 
 func (x *GetPreparedProfileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[72]
+	mi := &file_wiretire_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5156,7 +5252,7 @@ func (x *GetPreparedProfileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPreparedProfileResponse.ProtoReflect.Descriptor instead.
 func (*GetPreparedProfileResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{72}
+	return file_wiretire_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *GetPreparedProfileResponse) GetMeta() *ReadMeta {
@@ -5235,7 +5331,7 @@ type ReportConnectionStatusRequest struct {
 
 func (x *ReportConnectionStatusRequest) Reset() {
 	*x = ReportConnectionStatusRequest{}
-	mi := &file_wiretire_proto_msgTypes[73]
+	mi := &file_wiretire_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5247,7 +5343,7 @@ func (x *ReportConnectionStatusRequest) String() string {
 func (*ReportConnectionStatusRequest) ProtoMessage() {}
 
 func (x *ReportConnectionStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[73]
+	mi := &file_wiretire_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5260,7 +5356,7 @@ func (x *ReportConnectionStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportConnectionStatusRequest.ProtoReflect.Descriptor instead.
 func (*ReportConnectionStatusRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{73}
+	return file_wiretire_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ReportConnectionStatusRequest) GetRouteId() string {
@@ -5306,7 +5402,7 @@ type ReportConnectionStatusResponse struct {
 
 func (x *ReportConnectionStatusResponse) Reset() {
 	*x = ReportConnectionStatusResponse{}
-	mi := &file_wiretire_proto_msgTypes[74]
+	mi := &file_wiretire_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5318,7 +5414,7 @@ func (x *ReportConnectionStatusResponse) String() string {
 func (*ReportConnectionStatusResponse) ProtoMessage() {}
 
 func (x *ReportConnectionStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[74]
+	mi := &file_wiretire_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5331,7 +5427,7 @@ func (x *ReportConnectionStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportConnectionStatusResponse.ProtoReflect.Descriptor instead.
 func (*ReportConnectionStatusResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{74}
+	return file_wiretire_proto_rawDescGZIP(), []int{76}
 }
 
 // --- TopologyService ---
@@ -5344,7 +5440,7 @@ type GetGraphRequest struct {
 
 func (x *GetGraphRequest) Reset() {
 	*x = GetGraphRequest{}
-	mi := &file_wiretire_proto_msgTypes[75]
+	mi := &file_wiretire_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5356,7 +5452,7 @@ func (x *GetGraphRequest) String() string {
 func (*GetGraphRequest) ProtoMessage() {}
 
 func (x *GetGraphRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[75]
+	mi := &file_wiretire_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5369,7 +5465,7 @@ func (x *GetGraphRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGraphRequest.ProtoReflect.Descriptor instead.
 func (*GetGraphRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{75}
+	return file_wiretire_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GetGraphRequest) GetFromNodeId() string {
@@ -5390,7 +5486,7 @@ type GetGraphResponse struct {
 
 func (x *GetGraphResponse) Reset() {
 	*x = GetGraphResponse{}
-	mi := &file_wiretire_proto_msgTypes[76]
+	mi := &file_wiretire_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5402,7 +5498,7 @@ func (x *GetGraphResponse) String() string {
 func (*GetGraphResponse) ProtoMessage() {}
 
 func (x *GetGraphResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[76]
+	mi := &file_wiretire_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5415,7 +5511,7 @@ func (x *GetGraphResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGraphResponse.ProtoReflect.Descriptor instead.
 func (*GetGraphResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{76}
+	return file_wiretire_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetGraphResponse) GetMeta() *ReadMeta {
@@ -5453,7 +5549,7 @@ type CheckEdgeRequest struct {
 
 func (x *CheckEdgeRequest) Reset() {
 	*x = CheckEdgeRequest{}
-	mi := &file_wiretire_proto_msgTypes[77]
+	mi := &file_wiretire_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5465,7 +5561,7 @@ func (x *CheckEdgeRequest) String() string {
 func (*CheckEdgeRequest) ProtoMessage() {}
 
 func (x *CheckEdgeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[77]
+	mi := &file_wiretire_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5478,7 +5574,7 @@ func (x *CheckEdgeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckEdgeRequest.ProtoReflect.Descriptor instead.
 func (*CheckEdgeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{77}
+	return file_wiretire_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *CheckEdgeRequest) GetSourceNodeId() string {
@@ -5532,7 +5628,7 @@ type CheckEdgeResponse struct {
 
 func (x *CheckEdgeResponse) Reset() {
 	*x = CheckEdgeResponse{}
-	mi := &file_wiretire_proto_msgTypes[78]
+	mi := &file_wiretire_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5544,7 +5640,7 @@ func (x *CheckEdgeResponse) String() string {
 func (*CheckEdgeResponse) ProtoMessage() {}
 
 func (x *CheckEdgeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[78]
+	mi := &file_wiretire_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5557,7 +5653,7 @@ func (x *CheckEdgeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckEdgeResponse.ProtoReflect.Descriptor instead.
 func (*CheckEdgeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{78}
+	return file_wiretire_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *CheckEdgeResponse) GetObservation() *LinkObservation {
@@ -5577,7 +5673,7 @@ type WatchChangesRequest struct {
 
 func (x *WatchChangesRequest) Reset() {
 	*x = WatchChangesRequest{}
-	mi := &file_wiretire_proto_msgTypes[79]
+	mi := &file_wiretire_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5589,7 +5685,7 @@ func (x *WatchChangesRequest) String() string {
 func (*WatchChangesRequest) ProtoMessage() {}
 
 func (x *WatchChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[79]
+	mi := &file_wiretire_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5602,7 +5698,7 @@ func (x *WatchChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchChangesRequest.ProtoReflect.Descriptor instead.
 func (*WatchChangesRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{79}
+	return file_wiretire_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *WatchChangesRequest) GetSinceRevision() uint64 {
@@ -5633,7 +5729,7 @@ type WatchChangesEvent struct {
 
 func (x *WatchChangesEvent) Reset() {
 	*x = WatchChangesEvent{}
-	mi := &file_wiretire_proto_msgTypes[80]
+	mi := &file_wiretire_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5645,7 +5741,7 @@ func (x *WatchChangesEvent) String() string {
 func (*WatchChangesEvent) ProtoMessage() {}
 
 func (x *WatchChangesEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[80]
+	mi := &file_wiretire_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5658,7 +5754,7 @@ func (x *WatchChangesEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchChangesEvent.ProtoReflect.Descriptor instead.
 func (*WatchChangesEvent) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{80}
+	return file_wiretire_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *WatchChangesEvent) GetMeta() *ReadMeta {
@@ -5713,7 +5809,7 @@ type ApplyReportRequest struct {
 
 func (x *ApplyReportRequest) Reset() {
 	*x = ApplyReportRequest{}
-	mi := &file_wiretire_proto_msgTypes[81]
+	mi := &file_wiretire_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5725,7 +5821,7 @@ func (x *ApplyReportRequest) String() string {
 func (*ApplyReportRequest) ProtoMessage() {}
 
 func (x *ApplyReportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[81]
+	mi := &file_wiretire_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5738,7 +5834,7 @@ func (x *ApplyReportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyReportRequest.ProtoReflect.Descriptor instead.
 func (*ApplyReportRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{81}
+	return file_wiretire_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ApplyReportRequest) GetStatus() *ApplyStatus {
@@ -5757,7 +5853,7 @@ type ApplyReportResponse struct {
 
 func (x *ApplyReportResponse) Reset() {
 	*x = ApplyReportResponse{}
-	mi := &file_wiretire_proto_msgTypes[82]
+	mi := &file_wiretire_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5769,7 +5865,7 @@ func (x *ApplyReportResponse) String() string {
 func (*ApplyReportResponse) ProtoMessage() {}
 
 func (x *ApplyReportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[82]
+	mi := &file_wiretire_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5782,7 +5878,7 @@ func (x *ApplyReportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyReportResponse.ProtoReflect.Descriptor instead.
 func (*ApplyReportResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{82}
+	return file_wiretire_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ApplyReportResponse) GetAccepted() bool {
@@ -5801,7 +5897,7 @@ type PublishObservationRequest struct {
 
 func (x *PublishObservationRequest) Reset() {
 	*x = PublishObservationRequest{}
-	mi := &file_wiretire_proto_msgTypes[83]
+	mi := &file_wiretire_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5813,7 +5909,7 @@ func (x *PublishObservationRequest) String() string {
 func (*PublishObservationRequest) ProtoMessage() {}
 
 func (x *PublishObservationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[83]
+	mi := &file_wiretire_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5826,7 +5922,7 @@ func (x *PublishObservationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishObservationRequest.ProtoReflect.Descriptor instead.
 func (*PublishObservationRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{83}
+	return file_wiretire_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *PublishObservationRequest) GetObservation() *LinkObservation {
@@ -5844,7 +5940,7 @@ type PublishObservationResponse struct {
 
 func (x *PublishObservationResponse) Reset() {
 	*x = PublishObservationResponse{}
-	mi := &file_wiretire_proto_msgTypes[84]
+	mi := &file_wiretire_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5856,7 +5952,7 @@ func (x *PublishObservationResponse) String() string {
 func (*PublishObservationResponse) ProtoMessage() {}
 
 func (x *PublishObservationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[84]
+	mi := &file_wiretire_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5869,7 +5965,7 @@ func (x *PublishObservationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishObservationResponse.ProtoReflect.Descriptor instead.
 func (*PublishObservationResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{84}
+	return file_wiretire_proto_rawDescGZIP(), []int{86}
 }
 
 type LeaderChannelFrame struct {
@@ -5883,7 +5979,7 @@ type LeaderChannelFrame struct {
 
 func (x *LeaderChannelFrame) Reset() {
 	*x = LeaderChannelFrame{}
-	mi := &file_wiretire_proto_msgTypes[85]
+	mi := &file_wiretire_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5895,7 +5991,7 @@ func (x *LeaderChannelFrame) String() string {
 func (*LeaderChannelFrame) ProtoMessage() {}
 
 func (x *LeaderChannelFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[85]
+	mi := &file_wiretire_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5908,7 +6004,7 @@ func (x *LeaderChannelFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaderChannelFrame.ProtoReflect.Descriptor instead.
 func (*LeaderChannelFrame) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{85}
+	return file_wiretire_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *LeaderChannelFrame) GetData() []byte {
@@ -5942,7 +6038,7 @@ type JoinRaftRequest struct {
 
 func (x *JoinRaftRequest) Reset() {
 	*x = JoinRaftRequest{}
-	mi := &file_wiretire_proto_msgTypes[86]
+	mi := &file_wiretire_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5954,7 +6050,7 @@ func (x *JoinRaftRequest) String() string {
 func (*JoinRaftRequest) ProtoMessage() {}
 
 func (x *JoinRaftRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[86]
+	mi := &file_wiretire_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5967,7 +6063,7 @@ func (x *JoinRaftRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinRaftRequest.ProtoReflect.Descriptor instead.
 func (*JoinRaftRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{86}
+	return file_wiretire_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *JoinRaftRequest) GetNodeId() string {
@@ -6046,7 +6142,7 @@ type JoinRaftResponse struct {
 
 func (x *JoinRaftResponse) Reset() {
 	*x = JoinRaftResponse{}
-	mi := &file_wiretire_proto_msgTypes[87]
+	mi := &file_wiretire_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6058,7 +6154,7 @@ func (x *JoinRaftResponse) String() string {
 func (*JoinRaftResponse) ProtoMessage() {}
 
 func (x *JoinRaftResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[87]
+	mi := &file_wiretire_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6071,7 +6167,7 @@ func (x *JoinRaftResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinRaftResponse.ProtoReflect.Descriptor instead.
 func (*JoinRaftResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{87}
+	return file_wiretire_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *JoinRaftResponse) GetAccepted() bool {
@@ -6120,7 +6216,7 @@ type RaftPeerInfo struct {
 
 func (x *RaftPeerInfo) Reset() {
 	*x = RaftPeerInfo{}
-	mi := &file_wiretire_proto_msgTypes[88]
+	mi := &file_wiretire_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6132,7 +6228,7 @@ func (x *RaftPeerInfo) String() string {
 func (*RaftPeerInfo) ProtoMessage() {}
 
 func (x *RaftPeerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[88]
+	mi := &file_wiretire_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6145,7 +6241,7 @@ func (x *RaftPeerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaftPeerInfo.ProtoReflect.Descriptor instead.
 func (*RaftPeerInfo) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{88}
+	return file_wiretire_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *RaftPeerInfo) GetNodeId() string {
@@ -6177,7 +6273,7 @@ type ClusterStatusRequest struct {
 
 func (x *ClusterStatusRequest) Reset() {
 	*x = ClusterStatusRequest{}
-	mi := &file_wiretire_proto_msgTypes[89]
+	mi := &file_wiretire_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6189,7 +6285,7 @@ func (x *ClusterStatusRequest) String() string {
 func (*ClusterStatusRequest) ProtoMessage() {}
 
 func (x *ClusterStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[89]
+	mi := &file_wiretire_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6202,7 +6298,7 @@ func (x *ClusterStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterStatusRequest.ProtoReflect.Descriptor instead.
 func (*ClusterStatusRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{89}
+	return file_wiretire_proto_rawDescGZIP(), []int{91}
 }
 
 type ClusterStatusResponse struct {
@@ -6228,7 +6324,7 @@ type ClusterStatusResponse struct {
 
 func (x *ClusterStatusResponse) Reset() {
 	*x = ClusterStatusResponse{}
-	mi := &file_wiretire_proto_msgTypes[90]
+	mi := &file_wiretire_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6240,7 +6336,7 @@ func (x *ClusterStatusResponse) String() string {
 func (*ClusterStatusResponse) ProtoMessage() {}
 
 func (x *ClusterStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[90]
+	mi := &file_wiretire_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6253,7 +6349,7 @@ func (x *ClusterStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterStatusResponse.ProtoReflect.Descriptor instead.
 func (*ClusterStatusResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{90}
+	return file_wiretire_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *ClusterStatusResponse) GetNodeId() string {
@@ -6369,7 +6465,7 @@ type ExportSnapshotRequest struct {
 
 func (x *ExportSnapshotRequest) Reset() {
 	*x = ExportSnapshotRequest{}
-	mi := &file_wiretire_proto_msgTypes[91]
+	mi := &file_wiretire_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6381,7 +6477,7 @@ func (x *ExportSnapshotRequest) String() string {
 func (*ExportSnapshotRequest) ProtoMessage() {}
 
 func (x *ExportSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[91]
+	mi := &file_wiretire_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6394,7 +6490,7 @@ func (x *ExportSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*ExportSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{91}
+	return file_wiretire_proto_rawDescGZIP(), []int{93}
 }
 
 type ExportSnapshotResponse struct {
@@ -6413,7 +6509,7 @@ type ExportSnapshotResponse struct {
 
 func (x *ExportSnapshotResponse) Reset() {
 	*x = ExportSnapshotResponse{}
-	mi := &file_wiretire_proto_msgTypes[92]
+	mi := &file_wiretire_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6425,7 +6521,7 @@ func (x *ExportSnapshotResponse) String() string {
 func (*ExportSnapshotResponse) ProtoMessage() {}
 
 func (x *ExportSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[92]
+	mi := &file_wiretire_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6438,7 +6534,7 @@ func (x *ExportSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*ExportSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{92}
+	return file_wiretire_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *ExportSnapshotResponse) GetMeta() *ReadMeta {
@@ -6507,7 +6603,7 @@ type SetRecoveryLockdownRequest struct {
 
 func (x *SetRecoveryLockdownRequest) Reset() {
 	*x = SetRecoveryLockdownRequest{}
-	mi := &file_wiretire_proto_msgTypes[93]
+	mi := &file_wiretire_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6519,7 +6615,7 @@ func (x *SetRecoveryLockdownRequest) String() string {
 func (*SetRecoveryLockdownRequest) ProtoMessage() {}
 
 func (x *SetRecoveryLockdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[93]
+	mi := &file_wiretire_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6532,7 +6628,7 @@ func (x *SetRecoveryLockdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRecoveryLockdownRequest.ProtoReflect.Descriptor instead.
 func (*SetRecoveryLockdownRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{93}
+	return file_wiretire_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *SetRecoveryLockdownRequest) GetHeader() *WriteHeader {
@@ -6559,7 +6655,7 @@ type SetRecoveryLockdownResponse struct {
 
 func (x *SetRecoveryLockdownResponse) Reset() {
 	*x = SetRecoveryLockdownResponse{}
-	mi := &file_wiretire_proto_msgTypes[94]
+	mi := &file_wiretire_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6571,7 +6667,7 @@ func (x *SetRecoveryLockdownResponse) String() string {
 func (*SetRecoveryLockdownResponse) ProtoMessage() {}
 
 func (x *SetRecoveryLockdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[94]
+	mi := &file_wiretire_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6584,7 +6680,7 @@ func (x *SetRecoveryLockdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRecoveryLockdownResponse.ProtoReflect.Descriptor instead.
 func (*SetRecoveryLockdownResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{94}
+	return file_wiretire_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *SetRecoveryLockdownResponse) GetAck() *WriteAck {
@@ -6613,7 +6709,7 @@ type RotateNodeIdentityRequest struct {
 
 func (x *RotateNodeIdentityRequest) Reset() {
 	*x = RotateNodeIdentityRequest{}
-	mi := &file_wiretire_proto_msgTypes[95]
+	mi := &file_wiretire_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6625,7 +6721,7 @@ func (x *RotateNodeIdentityRequest) String() string {
 func (*RotateNodeIdentityRequest) ProtoMessage() {}
 
 func (x *RotateNodeIdentityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[95]
+	mi := &file_wiretire_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6638,7 +6734,7 @@ func (x *RotateNodeIdentityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateNodeIdentityRequest.ProtoReflect.Descriptor instead.
 func (*RotateNodeIdentityRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{95}
+	return file_wiretire_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *RotateNodeIdentityRequest) GetHeader() *WriteHeader {
@@ -6678,7 +6774,7 @@ type RotateNodeIdentityResponse struct {
 
 func (x *RotateNodeIdentityResponse) Reset() {
 	*x = RotateNodeIdentityResponse{}
-	mi := &file_wiretire_proto_msgTypes[96]
+	mi := &file_wiretire_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6690,7 +6786,7 @@ func (x *RotateNodeIdentityResponse) String() string {
 func (*RotateNodeIdentityResponse) ProtoMessage() {}
 
 func (x *RotateNodeIdentityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[96]
+	mi := &file_wiretire_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6703,7 +6799,7 @@ func (x *RotateNodeIdentityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateNodeIdentityResponse.ProtoReflect.Descriptor instead.
 func (*RotateNodeIdentityResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{96}
+	return file_wiretire_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *RotateNodeIdentityResponse) GetAck() *WriteAck {
@@ -6725,7 +6821,7 @@ type PrepareHopRequest struct {
 
 func (x *PrepareHopRequest) Reset() {
 	*x = PrepareHopRequest{}
-	mi := &file_wiretire_proto_msgTypes[97]
+	mi := &file_wiretire_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6737,7 +6833,7 @@ func (x *PrepareHopRequest) String() string {
 func (*PrepareHopRequest) ProtoMessage() {}
 
 func (x *PrepareHopRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[97]
+	mi := &file_wiretire_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6750,7 +6846,7 @@ func (x *PrepareHopRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareHopRequest.ProtoReflect.Descriptor instead.
 func (*PrepareHopRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{97}
+	return file_wiretire_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *PrepareHopRequest) GetRouteId() string {
@@ -6790,7 +6886,7 @@ type PrepareHopResponse struct {
 
 func (x *PrepareHopResponse) Reset() {
 	*x = PrepareHopResponse{}
-	mi := &file_wiretire_proto_msgTypes[98]
+	mi := &file_wiretire_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6802,7 +6898,7 @@ func (x *PrepareHopResponse) String() string {
 func (*PrepareHopResponse) ProtoMessage() {}
 
 func (x *PrepareHopResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[98]
+	mi := &file_wiretire_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6815,7 +6911,7 @@ func (x *PrepareHopResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareHopResponse.ProtoReflect.Descriptor instead.
 func (*PrepareHopResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{98}
+	return file_wiretire_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *PrepareHopResponse) GetStatus() *ApplyStatus {
@@ -6839,7 +6935,7 @@ type SyncPeerRequest struct {
 
 func (x *SyncPeerRequest) Reset() {
 	*x = SyncPeerRequest{}
-	mi := &file_wiretire_proto_msgTypes[99]
+	mi := &file_wiretire_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6851,7 +6947,7 @@ func (x *SyncPeerRequest) String() string {
 func (*SyncPeerRequest) ProtoMessage() {}
 
 func (x *SyncPeerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[99]
+	mi := &file_wiretire_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6864,7 +6960,7 @@ func (x *SyncPeerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncPeerRequest.ProtoReflect.Descriptor instead.
 func (*SyncPeerRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{99}
+	return file_wiretire_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *SyncPeerRequest) GetDeviceId() string {
@@ -6919,7 +7015,7 @@ type SyncPeerResponse struct {
 
 func (x *SyncPeerResponse) Reset() {
 	*x = SyncPeerResponse{}
-	mi := &file_wiretire_proto_msgTypes[100]
+	mi := &file_wiretire_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6931,7 +7027,7 @@ func (x *SyncPeerResponse) String() string {
 func (*SyncPeerResponse) ProtoMessage() {}
 
 func (x *SyncPeerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[100]
+	mi := &file_wiretire_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6944,7 +7040,7 @@ func (x *SyncPeerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncPeerResponse.ProtoReflect.Descriptor instead.
 func (*SyncPeerResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{100}
+	return file_wiretire_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *SyncPeerResponse) GetApplied() bool {
@@ -6973,7 +7069,7 @@ type RegisterUDPProbeRequest struct {
 
 func (x *RegisterUDPProbeRequest) Reset() {
 	*x = RegisterUDPProbeRequest{}
-	mi := &file_wiretire_proto_msgTypes[101]
+	mi := &file_wiretire_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6985,7 +7081,7 @@ func (x *RegisterUDPProbeRequest) String() string {
 func (*RegisterUDPProbeRequest) ProtoMessage() {}
 
 func (x *RegisterUDPProbeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[101]
+	mi := &file_wiretire_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6998,7 +7094,7 @@ func (x *RegisterUDPProbeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterUDPProbeRequest.ProtoReflect.Descriptor instead.
 func (*RegisterUDPProbeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{101}
+	return file_wiretire_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *RegisterUDPProbeRequest) GetNonceHex() string {
@@ -7040,7 +7136,7 @@ type RegisterUDPProbeResponse struct {
 
 func (x *RegisterUDPProbeResponse) Reset() {
 	*x = RegisterUDPProbeResponse{}
-	mi := &file_wiretire_proto_msgTypes[102]
+	mi := &file_wiretire_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7052,7 +7148,7 @@ func (x *RegisterUDPProbeResponse) String() string {
 func (*RegisterUDPProbeResponse) ProtoMessage() {}
 
 func (x *RegisterUDPProbeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[102]
+	mi := &file_wiretire_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7065,7 +7161,7 @@ func (x *RegisterUDPProbeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterUDPProbeResponse.ProtoReflect.Descriptor instead.
 func (*RegisterUDPProbeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{102}
+	return file_wiretire_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *RegisterUDPProbeResponse) GetAccepted() bool {
@@ -7098,7 +7194,7 @@ type CheckUDPProbeRequest struct {
 
 func (x *CheckUDPProbeRequest) Reset() {
 	*x = CheckUDPProbeRequest{}
-	mi := &file_wiretire_proto_msgTypes[103]
+	mi := &file_wiretire_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7110,7 +7206,7 @@ func (x *CheckUDPProbeRequest) String() string {
 func (*CheckUDPProbeRequest) ProtoMessage() {}
 
 func (x *CheckUDPProbeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[103]
+	mi := &file_wiretire_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7123,7 +7219,7 @@ func (x *CheckUDPProbeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckUDPProbeRequest.ProtoReflect.Descriptor instead.
 func (*CheckUDPProbeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{103}
+	return file_wiretire_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *CheckUDPProbeRequest) GetNonceHex() string {
@@ -7144,7 +7240,7 @@ type CheckUDPProbeResponse struct {
 
 func (x *CheckUDPProbeResponse) Reset() {
 	*x = CheckUDPProbeResponse{}
-	mi := &file_wiretire_proto_msgTypes[104]
+	mi := &file_wiretire_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7156,7 +7252,7 @@ func (x *CheckUDPProbeResponse) String() string {
 func (*CheckUDPProbeResponse) ProtoMessage() {}
 
 func (x *CheckUDPProbeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[104]
+	mi := &file_wiretire_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7169,7 +7265,7 @@ func (x *CheckUDPProbeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckUDPProbeResponse.ProtoReflect.Descriptor instead.
 func (*CheckUDPProbeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{104}
+	return file_wiretire_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *CheckUDPProbeResponse) GetReceived() bool {
@@ -7206,7 +7302,7 @@ type ProbeFromNodeRequest struct {
 
 func (x *ProbeFromNodeRequest) Reset() {
 	*x = ProbeFromNodeRequest{}
-	mi := &file_wiretire_proto_msgTypes[105]
+	mi := &file_wiretire_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7218,7 +7314,7 @@ func (x *ProbeFromNodeRequest) String() string {
 func (*ProbeFromNodeRequest) ProtoMessage() {}
 
 func (x *ProbeFromNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[105]
+	mi := &file_wiretire_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7231,7 +7327,7 @@ func (x *ProbeFromNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProbeFromNodeRequest.ProtoReflect.Descriptor instead.
 func (*ProbeFromNodeRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{105}
+	return file_wiretire_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *ProbeFromNodeRequest) GetDestinationNodeId() string {
@@ -7278,7 +7374,7 @@ type ProbeFromNodeResponse struct {
 
 func (x *ProbeFromNodeResponse) Reset() {
 	*x = ProbeFromNodeResponse{}
-	mi := &file_wiretire_proto_msgTypes[106]
+	mi := &file_wiretire_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7290,7 +7386,7 @@ func (x *ProbeFromNodeResponse) String() string {
 func (*ProbeFromNodeResponse) ProtoMessage() {}
 
 func (x *ProbeFromNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[106]
+	mi := &file_wiretire_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7303,7 +7399,7 @@ func (x *ProbeFromNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProbeFromNodeResponse.ProtoReflect.Descriptor instead.
 func (*ProbeFromNodeResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{106}
+	return file_wiretire_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *ProbeFromNodeResponse) GetObservation() *LinkObservation {
@@ -7327,7 +7423,7 @@ type SyncNodeConfigRequest struct {
 
 func (x *SyncNodeConfigRequest) Reset() {
 	*x = SyncNodeConfigRequest{}
-	mi := &file_wiretire_proto_msgTypes[107]
+	mi := &file_wiretire_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7339,7 +7435,7 @@ func (x *SyncNodeConfigRequest) String() string {
 func (*SyncNodeConfigRequest) ProtoMessage() {}
 
 func (x *SyncNodeConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[107]
+	mi := &file_wiretire_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7352,7 +7448,7 @@ func (x *SyncNodeConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncNodeConfigRequest.ProtoReflect.Descriptor instead.
 func (*SyncNodeConfigRequest) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{107}
+	return file_wiretire_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *SyncNodeConfigRequest) GetNodeId() string {
@@ -7407,7 +7503,7 @@ type SyncNodeConfigResponse struct {
 
 func (x *SyncNodeConfigResponse) Reset() {
 	*x = SyncNodeConfigResponse{}
-	mi := &file_wiretire_proto_msgTypes[108]
+	mi := &file_wiretire_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7419,7 +7515,7 @@ func (x *SyncNodeConfigResponse) String() string {
 func (*SyncNodeConfigResponse) ProtoMessage() {}
 
 func (x *SyncNodeConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wiretire_proto_msgTypes[108]
+	mi := &file_wiretire_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7432,7 +7528,7 @@ func (x *SyncNodeConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncNodeConfigResponse.ProtoReflect.Descriptor instead.
 func (*SyncNodeConfigResponse) Descriptor() ([]byte, []int) {
-	return file_wiretire_proto_rawDescGZIP(), []int{108}
+	return file_wiretire_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *SyncNodeConfigResponse) GetUpdated() bool {
@@ -7713,7 +7809,12 @@ const file_wiretire_proto_rawDesc = "" +
 	"\x0fsigned_cert_pem\x18\x04 \x01(\fR\rsignedCertPem\"l\n" +
 	"\x19ReauthorizeDeviceResponse\x12'\n" +
 	"\x03ack\x18\x01 \x01(\v2\x15.wiretire.v1.WriteAckR\x03ack\x12&\n" +
-	"\x0fsigned_cert_pem\x18\x02 \x01(\fR\rsignedCertPem\"\x12\n" +
+	"\x0fsigned_cert_pem\x18\x02 \x01(\fR\rsignedCertPem\"d\n" +
+	"\x13DeleteDeviceRequest\x120\n" +
+	"\x06header\x18\x01 \x01(\v2\x18.wiretire.v1.WriteHeaderR\x06header\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\"?\n" +
+	"\x14DeleteDeviceResponse\x12'\n" +
+	"\x03ack\x18\x01 \x01(\v2\x15.wiretire.v1.WriteAckR\x03ack\"\x12\n" +
 	"\x10ListNodesRequest\"g\n" +
 	"\x11ListNodesResponse\x12)\n" +
 	"\x04meta\x18\x01 \x01(\v2\x15.wiretire.v1.ReadMetaR\x04meta\x12'\n" +
@@ -8046,14 +8147,15 @@ const file_wiretire_proto_rawDesc = "" +
 	"\fUsersService\x12M\n" +
 	"\n" +
 	"UpsertUser\x12\x1e.wiretire.v1.UpsertUserRequest\x1a\x1f.wiretire.v1.UpsertUserResponse\x12J\n" +
-	"\tListUsers\x12\x1d.wiretire.v1.ListUsersRequest\x1a\x1e.wiretire.v1.ListUsersResponse2\xc0\x03\n" +
+	"\tListUsers\x12\x1d.wiretire.v1.ListUsersRequest\x1a\x1e.wiretire.v1.ListUsersResponse2\x95\x04\n" +
 	"\x0eDevicesService\x12L\n" +
 	"\aListOwn\x12\x1f.wiretire.v1.ListDevicesRequest\x1a .wiretire.v1.ListDevicesResponse\x12O\n" +
 	"\n" +
 	"ListByUser\x12\x1f.wiretire.v1.ListDevicesRequest\x1a .wiretire.v1.ListDevicesResponse\x12S\n" +
 	"\fRevokeDevice\x12 .wiretire.v1.RevokeDeviceRequest\x1a!.wiretire.v1.RevokeDeviceResponse\x12V\n" +
 	"\rRenewIdentity\x12!.wiretire.v1.RenewIdentityRequest\x1a\".wiretire.v1.RenewIdentityResponse\x12b\n" +
-	"\x11ReauthorizeDevice\x12%.wiretire.v1.ReauthorizeDeviceRequest\x1a&.wiretire.v1.ReauthorizeDeviceResponse2\x87\x03\n" +
+	"\x11ReauthorizeDevice\x12%.wiretire.v1.ReauthorizeDeviceRequest\x1a&.wiretire.v1.ReauthorizeDeviceResponse\x12S\n" +
+	"\fDeleteDevice\x12 .wiretire.v1.DeleteDeviceRequest\x1a!.wiretire.v1.DeleteDeviceResponse2\x87\x03\n" +
 	"\fNodesService\x12J\n" +
 	"\tListNodes\x12\x1d.wiretire.v1.ListNodesRequest\x1a\x1e.wiretire.v1.ListNodesResponse\x12D\n" +
 	"\aGetNode\x12\x1b.wiretire.v1.GetNodeRequest\x1a\x1c.wiretire.v1.GetNodeResponse\x12U\n" +
@@ -8110,7 +8212,7 @@ func file_wiretire_proto_rawDescGZIP() []byte {
 }
 
 var file_wiretire_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_wiretire_proto_msgTypes = make([]protoimpl.MessageInfo, 109)
+var file_wiretire_proto_msgTypes = make([]protoimpl.MessageInfo, 111)
 var file_wiretire_proto_goTypes = []any{
 	(Protocol)(0),                          // 0: wiretire.v1.Protocol
 	(UserRole)(0),                          // 1: wiretire.v1.UserRole
@@ -8161,74 +8263,76 @@ var file_wiretire_proto_goTypes = []any{
 	(*RenewIdentityResponse)(nil),          // 46: wiretire.v1.RenewIdentityResponse
 	(*ReauthorizeDeviceRequest)(nil),       // 47: wiretire.v1.ReauthorizeDeviceRequest
 	(*ReauthorizeDeviceResponse)(nil),      // 48: wiretire.v1.ReauthorizeDeviceResponse
-	(*ListNodesRequest)(nil),               // 49: wiretire.v1.ListNodesRequest
-	(*ListNodesResponse)(nil),              // 50: wiretire.v1.ListNodesResponse
-	(*GetNodeRequest)(nil),                 // 51: wiretire.v1.GetNodeRequest
-	(*GetNodeResponse)(nil),                // 52: wiretire.v1.GetNodeResponse
-	(*SetNodeEnabledRequest)(nil),          // 53: wiretire.v1.SetNodeEnabledRequest
-	(*SetNodeEnabledResponse)(nil),         // 54: wiretire.v1.SetNodeEnabledResponse
-	(*JoinNodeRequest)(nil),                // 55: wiretire.v1.JoinNodeRequest
-	(*JoinNodeResponse)(nil),               // 56: wiretire.v1.JoinNodeResponse
-	(*RemoveNodeRequest)(nil),              // 57: wiretire.v1.RemoveNodeRequest
-	(*RemoveNodeResponse)(nil),             // 58: wiretire.v1.RemoveNodeResponse
-	(*ListRoutesRequest)(nil),              // 59: wiretire.v1.ListRoutesRequest
-	(*ListRoutesResponse)(nil),             // 60: wiretire.v1.ListRoutesResponse
-	(*GetRevisionRequest)(nil),             // 61: wiretire.v1.GetRevisionRequest
-	(*GetRevisionResponse)(nil),            // 62: wiretire.v1.GetRevisionResponse
-	(*ValidateRouteRequest)(nil),           // 63: wiretire.v1.ValidateRouteRequest
-	(*ValidateRouteResponse)(nil),          // 64: wiretire.v1.ValidateRouteResponse
-	(*SaveRouteRequest)(nil),               // 65: wiretire.v1.SaveRouteRequest
-	(*SaveRouteResponse)(nil),              // 66: wiretire.v1.SaveRouteResponse
-	(*PrepareRouteRequest)(nil),            // 67: wiretire.v1.PrepareRouteRequest
-	(*PrepareRouteResponse)(nil),           // 68: wiretire.v1.PrepareRouteResponse
-	(*PublishRouteRequest)(nil),            // 69: wiretire.v1.PublishRouteRequest
-	(*PublishRouteResponse)(nil),           // 70: wiretire.v1.PublishRouteResponse
-	(*GrantRouteRequest)(nil),              // 71: wiretire.v1.GrantRouteRequest
-	(*GrantRouteResponse)(nil),             // 72: wiretire.v1.GrantRouteResponse
-	(*RetireRouteRequest)(nil),             // 73: wiretire.v1.RetireRouteRequest
-	(*RetireRouteResponse)(nil),            // 74: wiretire.v1.RetireRouteResponse
-	(*RenameRouteRequest)(nil),             // 75: wiretire.v1.RenameRouteRequest
-	(*RenameRouteResponse)(nil),            // 76: wiretire.v1.RenameRouteResponse
-	(*DeleteRouteRequest)(nil),             // 77: wiretire.v1.DeleteRouteRequest
-	(*DeleteRouteResponse)(nil),            // 78: wiretire.v1.DeleteRouteResponse
-	(*GetPreparedProfileRequest)(nil),      // 79: wiretire.v1.GetPreparedProfileRequest
-	(*GetPreparedProfileResponse)(nil),     // 80: wiretire.v1.GetPreparedProfileResponse
-	(*ReportConnectionStatusRequest)(nil),  // 81: wiretire.v1.ReportConnectionStatusRequest
-	(*ReportConnectionStatusResponse)(nil), // 82: wiretire.v1.ReportConnectionStatusResponse
-	(*GetGraphRequest)(nil),                // 83: wiretire.v1.GetGraphRequest
-	(*GetGraphResponse)(nil),               // 84: wiretire.v1.GetGraphResponse
-	(*CheckEdgeRequest)(nil),               // 85: wiretire.v1.CheckEdgeRequest
-	(*CheckEdgeResponse)(nil),              // 86: wiretire.v1.CheckEdgeResponse
-	(*WatchChangesRequest)(nil),            // 87: wiretire.v1.WatchChangesRequest
-	(*WatchChangesEvent)(nil),              // 88: wiretire.v1.WatchChangesEvent
-	(*ApplyReportRequest)(nil),             // 89: wiretire.v1.ApplyReportRequest
-	(*ApplyReportResponse)(nil),            // 90: wiretire.v1.ApplyReportResponse
-	(*PublishObservationRequest)(nil),      // 91: wiretire.v1.PublishObservationRequest
-	(*PublishObservationResponse)(nil),     // 92: wiretire.v1.PublishObservationResponse
-	(*LeaderChannelFrame)(nil),             // 93: wiretire.v1.LeaderChannelFrame
-	(*JoinRaftRequest)(nil),                // 94: wiretire.v1.JoinRaftRequest
-	(*JoinRaftResponse)(nil),               // 95: wiretire.v1.JoinRaftResponse
-	(*RaftPeerInfo)(nil),                   // 96: wiretire.v1.RaftPeerInfo
-	(*ClusterStatusRequest)(nil),           // 97: wiretire.v1.ClusterStatusRequest
-	(*ClusterStatusResponse)(nil),          // 98: wiretire.v1.ClusterStatusResponse
-	(*ExportSnapshotRequest)(nil),          // 99: wiretire.v1.ExportSnapshotRequest
-	(*ExportSnapshotResponse)(nil),         // 100: wiretire.v1.ExportSnapshotResponse
-	(*SetRecoveryLockdownRequest)(nil),     // 101: wiretire.v1.SetRecoveryLockdownRequest
-	(*SetRecoveryLockdownResponse)(nil),    // 102: wiretire.v1.SetRecoveryLockdownResponse
-	(*RotateNodeIdentityRequest)(nil),      // 103: wiretire.v1.RotateNodeIdentityRequest
-	(*RotateNodeIdentityResponse)(nil),     // 104: wiretire.v1.RotateNodeIdentityResponse
-	(*PrepareHopRequest)(nil),              // 105: wiretire.v1.PrepareHopRequest
-	(*PrepareHopResponse)(nil),             // 106: wiretire.v1.PrepareHopResponse
-	(*SyncPeerRequest)(nil),                // 107: wiretire.v1.SyncPeerRequest
-	(*SyncPeerResponse)(nil),               // 108: wiretire.v1.SyncPeerResponse
-	(*RegisterUDPProbeRequest)(nil),        // 109: wiretire.v1.RegisterUDPProbeRequest
-	(*RegisterUDPProbeResponse)(nil),       // 110: wiretire.v1.RegisterUDPProbeResponse
-	(*CheckUDPProbeRequest)(nil),           // 111: wiretire.v1.CheckUDPProbeRequest
-	(*CheckUDPProbeResponse)(nil),          // 112: wiretire.v1.CheckUDPProbeResponse
-	(*ProbeFromNodeRequest)(nil),           // 113: wiretire.v1.ProbeFromNodeRequest
-	(*ProbeFromNodeResponse)(nil),          // 114: wiretire.v1.ProbeFromNodeResponse
-	(*SyncNodeConfigRequest)(nil),          // 115: wiretire.v1.SyncNodeConfigRequest
-	(*SyncNodeConfigResponse)(nil),         // 116: wiretire.v1.SyncNodeConfigResponse
+	(*DeleteDeviceRequest)(nil),            // 49: wiretire.v1.DeleteDeviceRequest
+	(*DeleteDeviceResponse)(nil),           // 50: wiretire.v1.DeleteDeviceResponse
+	(*ListNodesRequest)(nil),               // 51: wiretire.v1.ListNodesRequest
+	(*ListNodesResponse)(nil),              // 52: wiretire.v1.ListNodesResponse
+	(*GetNodeRequest)(nil),                 // 53: wiretire.v1.GetNodeRequest
+	(*GetNodeResponse)(nil),                // 54: wiretire.v1.GetNodeResponse
+	(*SetNodeEnabledRequest)(nil),          // 55: wiretire.v1.SetNodeEnabledRequest
+	(*SetNodeEnabledResponse)(nil),         // 56: wiretire.v1.SetNodeEnabledResponse
+	(*JoinNodeRequest)(nil),                // 57: wiretire.v1.JoinNodeRequest
+	(*JoinNodeResponse)(nil),               // 58: wiretire.v1.JoinNodeResponse
+	(*RemoveNodeRequest)(nil),              // 59: wiretire.v1.RemoveNodeRequest
+	(*RemoveNodeResponse)(nil),             // 60: wiretire.v1.RemoveNodeResponse
+	(*ListRoutesRequest)(nil),              // 61: wiretire.v1.ListRoutesRequest
+	(*ListRoutesResponse)(nil),             // 62: wiretire.v1.ListRoutesResponse
+	(*GetRevisionRequest)(nil),             // 63: wiretire.v1.GetRevisionRequest
+	(*GetRevisionResponse)(nil),            // 64: wiretire.v1.GetRevisionResponse
+	(*ValidateRouteRequest)(nil),           // 65: wiretire.v1.ValidateRouteRequest
+	(*ValidateRouteResponse)(nil),          // 66: wiretire.v1.ValidateRouteResponse
+	(*SaveRouteRequest)(nil),               // 67: wiretire.v1.SaveRouteRequest
+	(*SaveRouteResponse)(nil),              // 68: wiretire.v1.SaveRouteResponse
+	(*PrepareRouteRequest)(nil),            // 69: wiretire.v1.PrepareRouteRequest
+	(*PrepareRouteResponse)(nil),           // 70: wiretire.v1.PrepareRouteResponse
+	(*PublishRouteRequest)(nil),            // 71: wiretire.v1.PublishRouteRequest
+	(*PublishRouteResponse)(nil),           // 72: wiretire.v1.PublishRouteResponse
+	(*GrantRouteRequest)(nil),              // 73: wiretire.v1.GrantRouteRequest
+	(*GrantRouteResponse)(nil),             // 74: wiretire.v1.GrantRouteResponse
+	(*RetireRouteRequest)(nil),             // 75: wiretire.v1.RetireRouteRequest
+	(*RetireRouteResponse)(nil),            // 76: wiretire.v1.RetireRouteResponse
+	(*RenameRouteRequest)(nil),             // 77: wiretire.v1.RenameRouteRequest
+	(*RenameRouteResponse)(nil),            // 78: wiretire.v1.RenameRouteResponse
+	(*DeleteRouteRequest)(nil),             // 79: wiretire.v1.DeleteRouteRequest
+	(*DeleteRouteResponse)(nil),            // 80: wiretire.v1.DeleteRouteResponse
+	(*GetPreparedProfileRequest)(nil),      // 81: wiretire.v1.GetPreparedProfileRequest
+	(*GetPreparedProfileResponse)(nil),     // 82: wiretire.v1.GetPreparedProfileResponse
+	(*ReportConnectionStatusRequest)(nil),  // 83: wiretire.v1.ReportConnectionStatusRequest
+	(*ReportConnectionStatusResponse)(nil), // 84: wiretire.v1.ReportConnectionStatusResponse
+	(*GetGraphRequest)(nil),                // 85: wiretire.v1.GetGraphRequest
+	(*GetGraphResponse)(nil),               // 86: wiretire.v1.GetGraphResponse
+	(*CheckEdgeRequest)(nil),               // 87: wiretire.v1.CheckEdgeRequest
+	(*CheckEdgeResponse)(nil),              // 88: wiretire.v1.CheckEdgeResponse
+	(*WatchChangesRequest)(nil),            // 89: wiretire.v1.WatchChangesRequest
+	(*WatchChangesEvent)(nil),              // 90: wiretire.v1.WatchChangesEvent
+	(*ApplyReportRequest)(nil),             // 91: wiretire.v1.ApplyReportRequest
+	(*ApplyReportResponse)(nil),            // 92: wiretire.v1.ApplyReportResponse
+	(*PublishObservationRequest)(nil),      // 93: wiretire.v1.PublishObservationRequest
+	(*PublishObservationResponse)(nil),     // 94: wiretire.v1.PublishObservationResponse
+	(*LeaderChannelFrame)(nil),             // 95: wiretire.v1.LeaderChannelFrame
+	(*JoinRaftRequest)(nil),                // 96: wiretire.v1.JoinRaftRequest
+	(*JoinRaftResponse)(nil),               // 97: wiretire.v1.JoinRaftResponse
+	(*RaftPeerInfo)(nil),                   // 98: wiretire.v1.RaftPeerInfo
+	(*ClusterStatusRequest)(nil),           // 99: wiretire.v1.ClusterStatusRequest
+	(*ClusterStatusResponse)(nil),          // 100: wiretire.v1.ClusterStatusResponse
+	(*ExportSnapshotRequest)(nil),          // 101: wiretire.v1.ExportSnapshotRequest
+	(*ExportSnapshotResponse)(nil),         // 102: wiretire.v1.ExportSnapshotResponse
+	(*SetRecoveryLockdownRequest)(nil),     // 103: wiretire.v1.SetRecoveryLockdownRequest
+	(*SetRecoveryLockdownResponse)(nil),    // 104: wiretire.v1.SetRecoveryLockdownResponse
+	(*RotateNodeIdentityRequest)(nil),      // 105: wiretire.v1.RotateNodeIdentityRequest
+	(*RotateNodeIdentityResponse)(nil),     // 106: wiretire.v1.RotateNodeIdentityResponse
+	(*PrepareHopRequest)(nil),              // 107: wiretire.v1.PrepareHopRequest
+	(*PrepareHopResponse)(nil),             // 108: wiretire.v1.PrepareHopResponse
+	(*SyncPeerRequest)(nil),                // 109: wiretire.v1.SyncPeerRequest
+	(*SyncPeerResponse)(nil),               // 110: wiretire.v1.SyncPeerResponse
+	(*RegisterUDPProbeRequest)(nil),        // 111: wiretire.v1.RegisterUDPProbeRequest
+	(*RegisterUDPProbeResponse)(nil),       // 112: wiretire.v1.RegisterUDPProbeResponse
+	(*CheckUDPProbeRequest)(nil),           // 113: wiretire.v1.CheckUDPProbeRequest
+	(*CheckUDPProbeResponse)(nil),          // 114: wiretire.v1.CheckUDPProbeResponse
+	(*ProbeFromNodeRequest)(nil),           // 115: wiretire.v1.ProbeFromNodeRequest
+	(*ProbeFromNodeResponse)(nil),          // 116: wiretire.v1.ProbeFromNodeResponse
+	(*SyncNodeConfigRequest)(nil),          // 117: wiretire.v1.SyncNodeConfigRequest
+	(*SyncNodeConfigResponse)(nil),         // 118: wiretire.v1.SyncNodeConfigResponse
 }
 var file_wiretire_proto_depIdxs = []int32{
 	4,   // 0: wiretire.v1.WriteAck.apply_state:type_name -> wiretire.v1.ApplyResultCode
@@ -8265,167 +8369,171 @@ var file_wiretire_proto_depIdxs = []int32{
 	9,   // 31: wiretire.v1.RenewIdentityResponse.ack:type_name -> wiretire.v1.WriteAck
 	8,   // 32: wiretire.v1.ReauthorizeDeviceRequest.header:type_name -> wiretire.v1.WriteHeader
 	9,   // 33: wiretire.v1.ReauthorizeDeviceResponse.ack:type_name -> wiretire.v1.WriteAck
-	10,  // 34: wiretire.v1.ListNodesResponse.meta:type_name -> wiretire.v1.ReadMeta
-	12,  // 35: wiretire.v1.ListNodesResponse.nodes:type_name -> wiretire.v1.Node
-	10,  // 36: wiretire.v1.GetNodeResponse.meta:type_name -> wiretire.v1.ReadMeta
-	12,  // 37: wiretire.v1.GetNodeResponse.node:type_name -> wiretire.v1.Node
-	8,   // 38: wiretire.v1.SetNodeEnabledRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 39: wiretire.v1.SetNodeEnabledResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 40: wiretire.v1.JoinNodeRequest.header:type_name -> wiretire.v1.WriteHeader
-	12,  // 41: wiretire.v1.JoinNodeRequest.node:type_name -> wiretire.v1.Node
-	9,   // 42: wiretire.v1.JoinNodeResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 43: wiretire.v1.RemoveNodeRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 44: wiretire.v1.RemoveNodeResponse.ack:type_name -> wiretire.v1.WriteAck
-	10,  // 45: wiretire.v1.ListRoutesResponse.meta:type_name -> wiretire.v1.ReadMeta
-	17,  // 46: wiretire.v1.ListRoutesResponse.routes:type_name -> wiretire.v1.Route
-	10,  // 47: wiretire.v1.GetRevisionResponse.meta:type_name -> wiretire.v1.ReadMeta
-	16,  // 48: wiretire.v1.GetRevisionResponse.revision:type_name -> wiretire.v1.RouteRevision
-	19,  // 49: wiretire.v1.GetRevisionResponse.apply_statuses:type_name -> wiretire.v1.ApplyStatus
-	16,  // 50: wiretire.v1.ValidateRouteRequest.draft:type_name -> wiretire.v1.RouteRevision
-	7,   // 51: wiretire.v1.ValidateRouteResponse.reason:type_name -> wiretire.v1.UIReason
-	8,   // 52: wiretire.v1.SaveRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	16,  // 53: wiretire.v1.SaveRouteRequest.revision:type_name -> wiretire.v1.RouteRevision
-	9,   // 54: wiretire.v1.SaveRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 55: wiretire.v1.PrepareRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 56: wiretire.v1.PrepareRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	19,  // 57: wiretire.v1.PrepareRouteResponse.statuses:type_name -> wiretire.v1.ApplyStatus
-	8,   // 58: wiretire.v1.PublishRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 59: wiretire.v1.PublishRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 60: wiretire.v1.GrantRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	18,  // 61: wiretire.v1.GrantRouteRequest.grant:type_name -> wiretire.v1.Grant
-	9,   // 62: wiretire.v1.GrantRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 63: wiretire.v1.RetireRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 64: wiretire.v1.RetireRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 65: wiretire.v1.RenameRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 66: wiretire.v1.RenameRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 67: wiretire.v1.DeleteRouteRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 68: wiretire.v1.DeleteRouteResponse.ack:type_name -> wiretire.v1.WriteAck
-	10,  // 69: wiretire.v1.GetPreparedProfileResponse.meta:type_name -> wiretire.v1.ReadMeta
-	21,  // 70: wiretire.v1.GetPreparedProfileResponse.awg_profile:type_name -> wiretire.v1.AWGProfile
-	7,   // 71: wiretire.v1.ReportConnectionStatusRequest.reason:type_name -> wiretire.v1.UIReason
-	10,  // 72: wiretire.v1.GetGraphResponse.meta:type_name -> wiretire.v1.ReadMeta
-	12,  // 73: wiretire.v1.GetGraphResponse.nodes:type_name -> wiretire.v1.Node
-	20,  // 74: wiretire.v1.GetGraphResponse.observations:type_name -> wiretire.v1.LinkObservation
-	6,   // 75: wiretire.v1.CheckEdgeRequest.channel:type_name -> wiretire.v1.ObservationChannel
-	20,  // 76: wiretire.v1.CheckEdgeResponse.observation:type_name -> wiretire.v1.LinkObservation
-	10,  // 77: wiretire.v1.WatchChangesEvent.meta:type_name -> wiretire.v1.ReadMeta
-	17,  // 78: wiretire.v1.WatchChangesEvent.routes:type_name -> wiretire.v1.Route
-	12,  // 79: wiretire.v1.WatchChangesEvent.nodes:type_name -> wiretire.v1.Node
-	20,  // 80: wiretire.v1.WatchChangesEvent.observations:type_name -> wiretire.v1.LinkObservation
-	19,  // 81: wiretire.v1.ApplyReportRequest.status:type_name -> wiretire.v1.ApplyStatus
-	20,  // 82: wiretire.v1.PublishObservationRequest.observation:type_name -> wiretire.v1.LinkObservation
-	96,  // 83: wiretire.v1.ClusterStatusResponse.voters:type_name -> wiretire.v1.RaftPeerInfo
-	96,  // 84: wiretire.v1.ClusterStatusResponse.non_voters:type_name -> wiretire.v1.RaftPeerInfo
-	10,  // 85: wiretire.v1.ExportSnapshotResponse.meta:type_name -> wiretire.v1.ReadMeta
-	8,   // 86: wiretire.v1.SetRecoveryLockdownRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 87: wiretire.v1.SetRecoveryLockdownResponse.ack:type_name -> wiretire.v1.WriteAck
-	8,   // 88: wiretire.v1.RotateNodeIdentityRequest.header:type_name -> wiretire.v1.WriteHeader
-	9,   // 89: wiretire.v1.RotateNodeIdentityResponse.ack:type_name -> wiretire.v1.WriteAck
-	15,  // 90: wiretire.v1.PrepareHopRequest.binding:type_name -> wiretire.v1.Binding
-	19,  // 91: wiretire.v1.PrepareHopResponse.status:type_name -> wiretire.v1.ApplyStatus
-	6,   // 92: wiretire.v1.ProbeFromNodeRequest.channel:type_name -> wiretire.v1.ObservationChannel
-	20,  // 93: wiretire.v1.ProbeFromNodeResponse.observation:type_name -> wiretire.v1.LinkObservation
-	22,  // 94: wiretire.v1.EnrollmentService.BootstrapOwner:input_type -> wiretire.v1.BootstrapOwnerRequest
-	24,  // 95: wiretire.v1.EnrollmentService.CreateInvite:input_type -> wiretire.v1.CreateInviteRequest
-	26,  // 96: wiretire.v1.EnrollmentService.SubmitCSR:input_type -> wiretire.v1.SubmitCSRRequest
-	29,  // 97: wiretire.v1.EnrollmentService.ListPending:input_type -> wiretire.v1.ListPendingEnrollmentsRequest
-	31,  // 98: wiretire.v1.EnrollmentService.Approve:input_type -> wiretire.v1.ApproveEnrollmentRequest
-	33,  // 99: wiretire.v1.EnrollmentService.GetResult:input_type -> wiretire.v1.GetEnrollmentResultRequest
-	35,  // 100: wiretire.v1.EnrollmentService.RecoverOwner:input_type -> wiretire.v1.RecoverOwnerRequest
-	37,  // 101: wiretire.v1.UsersService.UpsertUser:input_type -> wiretire.v1.UpsertUserRequest
-	39,  // 102: wiretire.v1.UsersService.ListUsers:input_type -> wiretire.v1.ListUsersRequest
-	41,  // 103: wiretire.v1.DevicesService.ListOwn:input_type -> wiretire.v1.ListDevicesRequest
-	41,  // 104: wiretire.v1.DevicesService.ListByUser:input_type -> wiretire.v1.ListDevicesRequest
-	43,  // 105: wiretire.v1.DevicesService.RevokeDevice:input_type -> wiretire.v1.RevokeDeviceRequest
-	45,  // 106: wiretire.v1.DevicesService.RenewIdentity:input_type -> wiretire.v1.RenewIdentityRequest
-	47,  // 107: wiretire.v1.DevicesService.ReauthorizeDevice:input_type -> wiretire.v1.ReauthorizeDeviceRequest
-	49,  // 108: wiretire.v1.NodesService.ListNodes:input_type -> wiretire.v1.ListNodesRequest
-	51,  // 109: wiretire.v1.NodesService.GetNode:input_type -> wiretire.v1.GetNodeRequest
-	53,  // 110: wiretire.v1.NodesService.SetEnabled:input_type -> wiretire.v1.SetNodeEnabledRequest
-	55,  // 111: wiretire.v1.NodesService.Join:input_type -> wiretire.v1.JoinNodeRequest
-	57,  // 112: wiretire.v1.NodesService.Remove:input_type -> wiretire.v1.RemoveNodeRequest
-	59,  // 113: wiretire.v1.RoutesService.ListRoutes:input_type -> wiretire.v1.ListRoutesRequest
-	61,  // 114: wiretire.v1.RoutesService.GetRevision:input_type -> wiretire.v1.GetRevisionRequest
-	63,  // 115: wiretire.v1.RoutesService.Validate:input_type -> wiretire.v1.ValidateRouteRequest
-	65,  // 116: wiretire.v1.RoutesService.Save:input_type -> wiretire.v1.SaveRouteRequest
-	75,  // 117: wiretire.v1.RoutesService.Rename:input_type -> wiretire.v1.RenameRouteRequest
-	77,  // 118: wiretire.v1.RoutesService.Delete:input_type -> wiretire.v1.DeleteRouteRequest
-	67,  // 119: wiretire.v1.RoutesService.Prepare:input_type -> wiretire.v1.PrepareRouteRequest
-	69,  // 120: wiretire.v1.RoutesService.Publish:input_type -> wiretire.v1.PublishRouteRequest
-	71,  // 121: wiretire.v1.RoutesService.Grant:input_type -> wiretire.v1.GrantRouteRequest
-	73,  // 122: wiretire.v1.RoutesService.Retire:input_type -> wiretire.v1.RetireRouteRequest
-	79,  // 123: wiretire.v1.ConnectionsService.GetPreparedProfile:input_type -> wiretire.v1.GetPreparedProfileRequest
-	81,  // 124: wiretire.v1.ConnectionsService.ReportStatus:input_type -> wiretire.v1.ReportConnectionStatusRequest
-	83,  // 125: wiretire.v1.TopologyService.GetGraph:input_type -> wiretire.v1.GetGraphRequest
-	85,  // 126: wiretire.v1.TopologyService.CheckEdge:input_type -> wiretire.v1.CheckEdgeRequest
-	87,  // 127: wiretire.v1.TopologyService.WatchChanges:input_type -> wiretire.v1.WatchChangesRequest
-	89,  // 128: wiretire.v1.ClusterInternalService.ApplyReport:input_type -> wiretire.v1.ApplyReportRequest
-	91,  // 129: wiretire.v1.ClusterInternalService.PublishObservation:input_type -> wiretire.v1.PublishObservationRequest
-	93,  // 130: wiretire.v1.ClusterInternalService.LeaderChannel:input_type -> wiretire.v1.LeaderChannelFrame
-	94,  // 131: wiretire.v1.ClusterInternalService.JoinRaft:input_type -> wiretire.v1.JoinRaftRequest
-	97,  // 132: wiretire.v1.ClusterInternalService.ClusterStatus:input_type -> wiretire.v1.ClusterStatusRequest
-	105, // 133: wiretire.v1.ClusterInternalService.PrepareHop:input_type -> wiretire.v1.PrepareHopRequest
-	107, // 134: wiretire.v1.ClusterInternalService.SyncPeer:input_type -> wiretire.v1.SyncPeerRequest
-	109, // 135: wiretire.v1.ClusterInternalService.RegisterUDPProbe:input_type -> wiretire.v1.RegisterUDPProbeRequest
-	111, // 136: wiretire.v1.ClusterInternalService.CheckUDPProbe:input_type -> wiretire.v1.CheckUDPProbeRequest
-	113, // 137: wiretire.v1.ClusterInternalService.ProbeFromNode:input_type -> wiretire.v1.ProbeFromNodeRequest
-	99,  // 138: wiretire.v1.ClusterInternalService.ExportSnapshot:input_type -> wiretire.v1.ExportSnapshotRequest
-	101, // 139: wiretire.v1.ClusterInternalService.SetRecoveryLockdown:input_type -> wiretire.v1.SetRecoveryLockdownRequest
-	103, // 140: wiretire.v1.ClusterInternalService.RotateNodeIdentity:input_type -> wiretire.v1.RotateNodeIdentityRequest
-	115, // 141: wiretire.v1.ClusterInternalService.SyncNodeConfig:input_type -> wiretire.v1.SyncNodeConfigRequest
-	23,  // 142: wiretire.v1.EnrollmentService.BootstrapOwner:output_type -> wiretire.v1.BootstrapOwnerResponse
-	25,  // 143: wiretire.v1.EnrollmentService.CreateInvite:output_type -> wiretire.v1.CreateInviteResponse
-	27,  // 144: wiretire.v1.EnrollmentService.SubmitCSR:output_type -> wiretire.v1.SubmitCSRResponse
-	30,  // 145: wiretire.v1.EnrollmentService.ListPending:output_type -> wiretire.v1.ListPendingEnrollmentsResponse
-	32,  // 146: wiretire.v1.EnrollmentService.Approve:output_type -> wiretire.v1.ApproveEnrollmentResponse
-	34,  // 147: wiretire.v1.EnrollmentService.GetResult:output_type -> wiretire.v1.GetEnrollmentResultResponse
-	36,  // 148: wiretire.v1.EnrollmentService.RecoverOwner:output_type -> wiretire.v1.RecoverOwnerResponse
-	38,  // 149: wiretire.v1.UsersService.UpsertUser:output_type -> wiretire.v1.UpsertUserResponse
-	40,  // 150: wiretire.v1.UsersService.ListUsers:output_type -> wiretire.v1.ListUsersResponse
-	42,  // 151: wiretire.v1.DevicesService.ListOwn:output_type -> wiretire.v1.ListDevicesResponse
-	42,  // 152: wiretire.v1.DevicesService.ListByUser:output_type -> wiretire.v1.ListDevicesResponse
-	44,  // 153: wiretire.v1.DevicesService.RevokeDevice:output_type -> wiretire.v1.RevokeDeviceResponse
-	46,  // 154: wiretire.v1.DevicesService.RenewIdentity:output_type -> wiretire.v1.RenewIdentityResponse
-	48,  // 155: wiretire.v1.DevicesService.ReauthorizeDevice:output_type -> wiretire.v1.ReauthorizeDeviceResponse
-	50,  // 156: wiretire.v1.NodesService.ListNodes:output_type -> wiretire.v1.ListNodesResponse
-	52,  // 157: wiretire.v1.NodesService.GetNode:output_type -> wiretire.v1.GetNodeResponse
-	54,  // 158: wiretire.v1.NodesService.SetEnabled:output_type -> wiretire.v1.SetNodeEnabledResponse
-	56,  // 159: wiretire.v1.NodesService.Join:output_type -> wiretire.v1.JoinNodeResponse
-	58,  // 160: wiretire.v1.NodesService.Remove:output_type -> wiretire.v1.RemoveNodeResponse
-	60,  // 161: wiretire.v1.RoutesService.ListRoutes:output_type -> wiretire.v1.ListRoutesResponse
-	62,  // 162: wiretire.v1.RoutesService.GetRevision:output_type -> wiretire.v1.GetRevisionResponse
-	64,  // 163: wiretire.v1.RoutesService.Validate:output_type -> wiretire.v1.ValidateRouteResponse
-	66,  // 164: wiretire.v1.RoutesService.Save:output_type -> wiretire.v1.SaveRouteResponse
-	76,  // 165: wiretire.v1.RoutesService.Rename:output_type -> wiretire.v1.RenameRouteResponse
-	78,  // 166: wiretire.v1.RoutesService.Delete:output_type -> wiretire.v1.DeleteRouteResponse
-	68,  // 167: wiretire.v1.RoutesService.Prepare:output_type -> wiretire.v1.PrepareRouteResponse
-	70,  // 168: wiretire.v1.RoutesService.Publish:output_type -> wiretire.v1.PublishRouteResponse
-	72,  // 169: wiretire.v1.RoutesService.Grant:output_type -> wiretire.v1.GrantRouteResponse
-	74,  // 170: wiretire.v1.RoutesService.Retire:output_type -> wiretire.v1.RetireRouteResponse
-	80,  // 171: wiretire.v1.ConnectionsService.GetPreparedProfile:output_type -> wiretire.v1.GetPreparedProfileResponse
-	82,  // 172: wiretire.v1.ConnectionsService.ReportStatus:output_type -> wiretire.v1.ReportConnectionStatusResponse
-	84,  // 173: wiretire.v1.TopologyService.GetGraph:output_type -> wiretire.v1.GetGraphResponse
-	86,  // 174: wiretire.v1.TopologyService.CheckEdge:output_type -> wiretire.v1.CheckEdgeResponse
-	88,  // 175: wiretire.v1.TopologyService.WatchChanges:output_type -> wiretire.v1.WatchChangesEvent
-	90,  // 176: wiretire.v1.ClusterInternalService.ApplyReport:output_type -> wiretire.v1.ApplyReportResponse
-	92,  // 177: wiretire.v1.ClusterInternalService.PublishObservation:output_type -> wiretire.v1.PublishObservationResponse
-	93,  // 178: wiretire.v1.ClusterInternalService.LeaderChannel:output_type -> wiretire.v1.LeaderChannelFrame
-	95,  // 179: wiretire.v1.ClusterInternalService.JoinRaft:output_type -> wiretire.v1.JoinRaftResponse
-	98,  // 180: wiretire.v1.ClusterInternalService.ClusterStatus:output_type -> wiretire.v1.ClusterStatusResponse
-	106, // 181: wiretire.v1.ClusterInternalService.PrepareHop:output_type -> wiretire.v1.PrepareHopResponse
-	108, // 182: wiretire.v1.ClusterInternalService.SyncPeer:output_type -> wiretire.v1.SyncPeerResponse
-	110, // 183: wiretire.v1.ClusterInternalService.RegisterUDPProbe:output_type -> wiretire.v1.RegisterUDPProbeResponse
-	112, // 184: wiretire.v1.ClusterInternalService.CheckUDPProbe:output_type -> wiretire.v1.CheckUDPProbeResponse
-	114, // 185: wiretire.v1.ClusterInternalService.ProbeFromNode:output_type -> wiretire.v1.ProbeFromNodeResponse
-	100, // 186: wiretire.v1.ClusterInternalService.ExportSnapshot:output_type -> wiretire.v1.ExportSnapshotResponse
-	102, // 187: wiretire.v1.ClusterInternalService.SetRecoveryLockdown:output_type -> wiretire.v1.SetRecoveryLockdownResponse
-	104, // 188: wiretire.v1.ClusterInternalService.RotateNodeIdentity:output_type -> wiretire.v1.RotateNodeIdentityResponse
-	116, // 189: wiretire.v1.ClusterInternalService.SyncNodeConfig:output_type -> wiretire.v1.SyncNodeConfigResponse
-	142, // [142:190] is the sub-list for method output_type
-	94,  // [94:142] is the sub-list for method input_type
-	94,  // [94:94] is the sub-list for extension type_name
-	94,  // [94:94] is the sub-list for extension extendee
-	0,   // [0:94] is the sub-list for field type_name
+	8,   // 34: wiretire.v1.DeleteDeviceRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 35: wiretire.v1.DeleteDeviceResponse.ack:type_name -> wiretire.v1.WriteAck
+	10,  // 36: wiretire.v1.ListNodesResponse.meta:type_name -> wiretire.v1.ReadMeta
+	12,  // 37: wiretire.v1.ListNodesResponse.nodes:type_name -> wiretire.v1.Node
+	10,  // 38: wiretire.v1.GetNodeResponse.meta:type_name -> wiretire.v1.ReadMeta
+	12,  // 39: wiretire.v1.GetNodeResponse.node:type_name -> wiretire.v1.Node
+	8,   // 40: wiretire.v1.SetNodeEnabledRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 41: wiretire.v1.SetNodeEnabledResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 42: wiretire.v1.JoinNodeRequest.header:type_name -> wiretire.v1.WriteHeader
+	12,  // 43: wiretire.v1.JoinNodeRequest.node:type_name -> wiretire.v1.Node
+	9,   // 44: wiretire.v1.JoinNodeResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 45: wiretire.v1.RemoveNodeRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 46: wiretire.v1.RemoveNodeResponse.ack:type_name -> wiretire.v1.WriteAck
+	10,  // 47: wiretire.v1.ListRoutesResponse.meta:type_name -> wiretire.v1.ReadMeta
+	17,  // 48: wiretire.v1.ListRoutesResponse.routes:type_name -> wiretire.v1.Route
+	10,  // 49: wiretire.v1.GetRevisionResponse.meta:type_name -> wiretire.v1.ReadMeta
+	16,  // 50: wiretire.v1.GetRevisionResponse.revision:type_name -> wiretire.v1.RouteRevision
+	19,  // 51: wiretire.v1.GetRevisionResponse.apply_statuses:type_name -> wiretire.v1.ApplyStatus
+	16,  // 52: wiretire.v1.ValidateRouteRequest.draft:type_name -> wiretire.v1.RouteRevision
+	7,   // 53: wiretire.v1.ValidateRouteResponse.reason:type_name -> wiretire.v1.UIReason
+	8,   // 54: wiretire.v1.SaveRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	16,  // 55: wiretire.v1.SaveRouteRequest.revision:type_name -> wiretire.v1.RouteRevision
+	9,   // 56: wiretire.v1.SaveRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 57: wiretire.v1.PrepareRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 58: wiretire.v1.PrepareRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	19,  // 59: wiretire.v1.PrepareRouteResponse.statuses:type_name -> wiretire.v1.ApplyStatus
+	8,   // 60: wiretire.v1.PublishRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 61: wiretire.v1.PublishRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 62: wiretire.v1.GrantRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	18,  // 63: wiretire.v1.GrantRouteRequest.grant:type_name -> wiretire.v1.Grant
+	9,   // 64: wiretire.v1.GrantRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 65: wiretire.v1.RetireRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 66: wiretire.v1.RetireRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 67: wiretire.v1.RenameRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 68: wiretire.v1.RenameRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 69: wiretire.v1.DeleteRouteRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 70: wiretire.v1.DeleteRouteResponse.ack:type_name -> wiretire.v1.WriteAck
+	10,  // 71: wiretire.v1.GetPreparedProfileResponse.meta:type_name -> wiretire.v1.ReadMeta
+	21,  // 72: wiretire.v1.GetPreparedProfileResponse.awg_profile:type_name -> wiretire.v1.AWGProfile
+	7,   // 73: wiretire.v1.ReportConnectionStatusRequest.reason:type_name -> wiretire.v1.UIReason
+	10,  // 74: wiretire.v1.GetGraphResponse.meta:type_name -> wiretire.v1.ReadMeta
+	12,  // 75: wiretire.v1.GetGraphResponse.nodes:type_name -> wiretire.v1.Node
+	20,  // 76: wiretire.v1.GetGraphResponse.observations:type_name -> wiretire.v1.LinkObservation
+	6,   // 77: wiretire.v1.CheckEdgeRequest.channel:type_name -> wiretire.v1.ObservationChannel
+	20,  // 78: wiretire.v1.CheckEdgeResponse.observation:type_name -> wiretire.v1.LinkObservation
+	10,  // 79: wiretire.v1.WatchChangesEvent.meta:type_name -> wiretire.v1.ReadMeta
+	17,  // 80: wiretire.v1.WatchChangesEvent.routes:type_name -> wiretire.v1.Route
+	12,  // 81: wiretire.v1.WatchChangesEvent.nodes:type_name -> wiretire.v1.Node
+	20,  // 82: wiretire.v1.WatchChangesEvent.observations:type_name -> wiretire.v1.LinkObservation
+	19,  // 83: wiretire.v1.ApplyReportRequest.status:type_name -> wiretire.v1.ApplyStatus
+	20,  // 84: wiretire.v1.PublishObservationRequest.observation:type_name -> wiretire.v1.LinkObservation
+	98,  // 85: wiretire.v1.ClusterStatusResponse.voters:type_name -> wiretire.v1.RaftPeerInfo
+	98,  // 86: wiretire.v1.ClusterStatusResponse.non_voters:type_name -> wiretire.v1.RaftPeerInfo
+	10,  // 87: wiretire.v1.ExportSnapshotResponse.meta:type_name -> wiretire.v1.ReadMeta
+	8,   // 88: wiretire.v1.SetRecoveryLockdownRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 89: wiretire.v1.SetRecoveryLockdownResponse.ack:type_name -> wiretire.v1.WriteAck
+	8,   // 90: wiretire.v1.RotateNodeIdentityRequest.header:type_name -> wiretire.v1.WriteHeader
+	9,   // 91: wiretire.v1.RotateNodeIdentityResponse.ack:type_name -> wiretire.v1.WriteAck
+	15,  // 92: wiretire.v1.PrepareHopRequest.binding:type_name -> wiretire.v1.Binding
+	19,  // 93: wiretire.v1.PrepareHopResponse.status:type_name -> wiretire.v1.ApplyStatus
+	6,   // 94: wiretire.v1.ProbeFromNodeRequest.channel:type_name -> wiretire.v1.ObservationChannel
+	20,  // 95: wiretire.v1.ProbeFromNodeResponse.observation:type_name -> wiretire.v1.LinkObservation
+	22,  // 96: wiretire.v1.EnrollmentService.BootstrapOwner:input_type -> wiretire.v1.BootstrapOwnerRequest
+	24,  // 97: wiretire.v1.EnrollmentService.CreateInvite:input_type -> wiretire.v1.CreateInviteRequest
+	26,  // 98: wiretire.v1.EnrollmentService.SubmitCSR:input_type -> wiretire.v1.SubmitCSRRequest
+	29,  // 99: wiretire.v1.EnrollmentService.ListPending:input_type -> wiretire.v1.ListPendingEnrollmentsRequest
+	31,  // 100: wiretire.v1.EnrollmentService.Approve:input_type -> wiretire.v1.ApproveEnrollmentRequest
+	33,  // 101: wiretire.v1.EnrollmentService.GetResult:input_type -> wiretire.v1.GetEnrollmentResultRequest
+	35,  // 102: wiretire.v1.EnrollmentService.RecoverOwner:input_type -> wiretire.v1.RecoverOwnerRequest
+	37,  // 103: wiretire.v1.UsersService.UpsertUser:input_type -> wiretire.v1.UpsertUserRequest
+	39,  // 104: wiretire.v1.UsersService.ListUsers:input_type -> wiretire.v1.ListUsersRequest
+	41,  // 105: wiretire.v1.DevicesService.ListOwn:input_type -> wiretire.v1.ListDevicesRequest
+	41,  // 106: wiretire.v1.DevicesService.ListByUser:input_type -> wiretire.v1.ListDevicesRequest
+	43,  // 107: wiretire.v1.DevicesService.RevokeDevice:input_type -> wiretire.v1.RevokeDeviceRequest
+	45,  // 108: wiretire.v1.DevicesService.RenewIdentity:input_type -> wiretire.v1.RenewIdentityRequest
+	47,  // 109: wiretire.v1.DevicesService.ReauthorizeDevice:input_type -> wiretire.v1.ReauthorizeDeviceRequest
+	49,  // 110: wiretire.v1.DevicesService.DeleteDevice:input_type -> wiretire.v1.DeleteDeviceRequest
+	51,  // 111: wiretire.v1.NodesService.ListNodes:input_type -> wiretire.v1.ListNodesRequest
+	53,  // 112: wiretire.v1.NodesService.GetNode:input_type -> wiretire.v1.GetNodeRequest
+	55,  // 113: wiretire.v1.NodesService.SetEnabled:input_type -> wiretire.v1.SetNodeEnabledRequest
+	57,  // 114: wiretire.v1.NodesService.Join:input_type -> wiretire.v1.JoinNodeRequest
+	59,  // 115: wiretire.v1.NodesService.Remove:input_type -> wiretire.v1.RemoveNodeRequest
+	61,  // 116: wiretire.v1.RoutesService.ListRoutes:input_type -> wiretire.v1.ListRoutesRequest
+	63,  // 117: wiretire.v1.RoutesService.GetRevision:input_type -> wiretire.v1.GetRevisionRequest
+	65,  // 118: wiretire.v1.RoutesService.Validate:input_type -> wiretire.v1.ValidateRouteRequest
+	67,  // 119: wiretire.v1.RoutesService.Save:input_type -> wiretire.v1.SaveRouteRequest
+	77,  // 120: wiretire.v1.RoutesService.Rename:input_type -> wiretire.v1.RenameRouteRequest
+	79,  // 121: wiretire.v1.RoutesService.Delete:input_type -> wiretire.v1.DeleteRouteRequest
+	69,  // 122: wiretire.v1.RoutesService.Prepare:input_type -> wiretire.v1.PrepareRouteRequest
+	71,  // 123: wiretire.v1.RoutesService.Publish:input_type -> wiretire.v1.PublishRouteRequest
+	73,  // 124: wiretire.v1.RoutesService.Grant:input_type -> wiretire.v1.GrantRouteRequest
+	75,  // 125: wiretire.v1.RoutesService.Retire:input_type -> wiretire.v1.RetireRouteRequest
+	81,  // 126: wiretire.v1.ConnectionsService.GetPreparedProfile:input_type -> wiretire.v1.GetPreparedProfileRequest
+	83,  // 127: wiretire.v1.ConnectionsService.ReportStatus:input_type -> wiretire.v1.ReportConnectionStatusRequest
+	85,  // 128: wiretire.v1.TopologyService.GetGraph:input_type -> wiretire.v1.GetGraphRequest
+	87,  // 129: wiretire.v1.TopologyService.CheckEdge:input_type -> wiretire.v1.CheckEdgeRequest
+	89,  // 130: wiretire.v1.TopologyService.WatchChanges:input_type -> wiretire.v1.WatchChangesRequest
+	91,  // 131: wiretire.v1.ClusterInternalService.ApplyReport:input_type -> wiretire.v1.ApplyReportRequest
+	93,  // 132: wiretire.v1.ClusterInternalService.PublishObservation:input_type -> wiretire.v1.PublishObservationRequest
+	95,  // 133: wiretire.v1.ClusterInternalService.LeaderChannel:input_type -> wiretire.v1.LeaderChannelFrame
+	96,  // 134: wiretire.v1.ClusterInternalService.JoinRaft:input_type -> wiretire.v1.JoinRaftRequest
+	99,  // 135: wiretire.v1.ClusterInternalService.ClusterStatus:input_type -> wiretire.v1.ClusterStatusRequest
+	107, // 136: wiretire.v1.ClusterInternalService.PrepareHop:input_type -> wiretire.v1.PrepareHopRequest
+	109, // 137: wiretire.v1.ClusterInternalService.SyncPeer:input_type -> wiretire.v1.SyncPeerRequest
+	111, // 138: wiretire.v1.ClusterInternalService.RegisterUDPProbe:input_type -> wiretire.v1.RegisterUDPProbeRequest
+	113, // 139: wiretire.v1.ClusterInternalService.CheckUDPProbe:input_type -> wiretire.v1.CheckUDPProbeRequest
+	115, // 140: wiretire.v1.ClusterInternalService.ProbeFromNode:input_type -> wiretire.v1.ProbeFromNodeRequest
+	101, // 141: wiretire.v1.ClusterInternalService.ExportSnapshot:input_type -> wiretire.v1.ExportSnapshotRequest
+	103, // 142: wiretire.v1.ClusterInternalService.SetRecoveryLockdown:input_type -> wiretire.v1.SetRecoveryLockdownRequest
+	105, // 143: wiretire.v1.ClusterInternalService.RotateNodeIdentity:input_type -> wiretire.v1.RotateNodeIdentityRequest
+	117, // 144: wiretire.v1.ClusterInternalService.SyncNodeConfig:input_type -> wiretire.v1.SyncNodeConfigRequest
+	23,  // 145: wiretire.v1.EnrollmentService.BootstrapOwner:output_type -> wiretire.v1.BootstrapOwnerResponse
+	25,  // 146: wiretire.v1.EnrollmentService.CreateInvite:output_type -> wiretire.v1.CreateInviteResponse
+	27,  // 147: wiretire.v1.EnrollmentService.SubmitCSR:output_type -> wiretire.v1.SubmitCSRResponse
+	30,  // 148: wiretire.v1.EnrollmentService.ListPending:output_type -> wiretire.v1.ListPendingEnrollmentsResponse
+	32,  // 149: wiretire.v1.EnrollmentService.Approve:output_type -> wiretire.v1.ApproveEnrollmentResponse
+	34,  // 150: wiretire.v1.EnrollmentService.GetResult:output_type -> wiretire.v1.GetEnrollmentResultResponse
+	36,  // 151: wiretire.v1.EnrollmentService.RecoverOwner:output_type -> wiretire.v1.RecoverOwnerResponse
+	38,  // 152: wiretire.v1.UsersService.UpsertUser:output_type -> wiretire.v1.UpsertUserResponse
+	40,  // 153: wiretire.v1.UsersService.ListUsers:output_type -> wiretire.v1.ListUsersResponse
+	42,  // 154: wiretire.v1.DevicesService.ListOwn:output_type -> wiretire.v1.ListDevicesResponse
+	42,  // 155: wiretire.v1.DevicesService.ListByUser:output_type -> wiretire.v1.ListDevicesResponse
+	44,  // 156: wiretire.v1.DevicesService.RevokeDevice:output_type -> wiretire.v1.RevokeDeviceResponse
+	46,  // 157: wiretire.v1.DevicesService.RenewIdentity:output_type -> wiretire.v1.RenewIdentityResponse
+	48,  // 158: wiretire.v1.DevicesService.ReauthorizeDevice:output_type -> wiretire.v1.ReauthorizeDeviceResponse
+	50,  // 159: wiretire.v1.DevicesService.DeleteDevice:output_type -> wiretire.v1.DeleteDeviceResponse
+	52,  // 160: wiretire.v1.NodesService.ListNodes:output_type -> wiretire.v1.ListNodesResponse
+	54,  // 161: wiretire.v1.NodesService.GetNode:output_type -> wiretire.v1.GetNodeResponse
+	56,  // 162: wiretire.v1.NodesService.SetEnabled:output_type -> wiretire.v1.SetNodeEnabledResponse
+	58,  // 163: wiretire.v1.NodesService.Join:output_type -> wiretire.v1.JoinNodeResponse
+	60,  // 164: wiretire.v1.NodesService.Remove:output_type -> wiretire.v1.RemoveNodeResponse
+	62,  // 165: wiretire.v1.RoutesService.ListRoutes:output_type -> wiretire.v1.ListRoutesResponse
+	64,  // 166: wiretire.v1.RoutesService.GetRevision:output_type -> wiretire.v1.GetRevisionResponse
+	66,  // 167: wiretire.v1.RoutesService.Validate:output_type -> wiretire.v1.ValidateRouteResponse
+	68,  // 168: wiretire.v1.RoutesService.Save:output_type -> wiretire.v1.SaveRouteResponse
+	78,  // 169: wiretire.v1.RoutesService.Rename:output_type -> wiretire.v1.RenameRouteResponse
+	80,  // 170: wiretire.v1.RoutesService.Delete:output_type -> wiretire.v1.DeleteRouteResponse
+	70,  // 171: wiretire.v1.RoutesService.Prepare:output_type -> wiretire.v1.PrepareRouteResponse
+	72,  // 172: wiretire.v1.RoutesService.Publish:output_type -> wiretire.v1.PublishRouteResponse
+	74,  // 173: wiretire.v1.RoutesService.Grant:output_type -> wiretire.v1.GrantRouteResponse
+	76,  // 174: wiretire.v1.RoutesService.Retire:output_type -> wiretire.v1.RetireRouteResponse
+	82,  // 175: wiretire.v1.ConnectionsService.GetPreparedProfile:output_type -> wiretire.v1.GetPreparedProfileResponse
+	84,  // 176: wiretire.v1.ConnectionsService.ReportStatus:output_type -> wiretire.v1.ReportConnectionStatusResponse
+	86,  // 177: wiretire.v1.TopologyService.GetGraph:output_type -> wiretire.v1.GetGraphResponse
+	88,  // 178: wiretire.v1.TopologyService.CheckEdge:output_type -> wiretire.v1.CheckEdgeResponse
+	90,  // 179: wiretire.v1.TopologyService.WatchChanges:output_type -> wiretire.v1.WatchChangesEvent
+	92,  // 180: wiretire.v1.ClusterInternalService.ApplyReport:output_type -> wiretire.v1.ApplyReportResponse
+	94,  // 181: wiretire.v1.ClusterInternalService.PublishObservation:output_type -> wiretire.v1.PublishObservationResponse
+	95,  // 182: wiretire.v1.ClusterInternalService.LeaderChannel:output_type -> wiretire.v1.LeaderChannelFrame
+	97,  // 183: wiretire.v1.ClusterInternalService.JoinRaft:output_type -> wiretire.v1.JoinRaftResponse
+	100, // 184: wiretire.v1.ClusterInternalService.ClusterStatus:output_type -> wiretire.v1.ClusterStatusResponse
+	108, // 185: wiretire.v1.ClusterInternalService.PrepareHop:output_type -> wiretire.v1.PrepareHopResponse
+	110, // 186: wiretire.v1.ClusterInternalService.SyncPeer:output_type -> wiretire.v1.SyncPeerResponse
+	112, // 187: wiretire.v1.ClusterInternalService.RegisterUDPProbe:output_type -> wiretire.v1.RegisterUDPProbeResponse
+	114, // 188: wiretire.v1.ClusterInternalService.CheckUDPProbe:output_type -> wiretire.v1.CheckUDPProbeResponse
+	116, // 189: wiretire.v1.ClusterInternalService.ProbeFromNode:output_type -> wiretire.v1.ProbeFromNodeResponse
+	102, // 190: wiretire.v1.ClusterInternalService.ExportSnapshot:output_type -> wiretire.v1.ExportSnapshotResponse
+	104, // 191: wiretire.v1.ClusterInternalService.SetRecoveryLockdown:output_type -> wiretire.v1.SetRecoveryLockdownResponse
+	106, // 192: wiretire.v1.ClusterInternalService.RotateNodeIdentity:output_type -> wiretire.v1.RotateNodeIdentityResponse
+	118, // 193: wiretire.v1.ClusterInternalService.SyncNodeConfig:output_type -> wiretire.v1.SyncNodeConfigResponse
+	145, // [145:194] is the sub-list for method output_type
+	96,  // [96:145] is the sub-list for method input_type
+	96,  // [96:96] is the sub-list for extension type_name
+	96,  // [96:96] is the sub-list for extension extendee
+	0,   // [0:96] is the sub-list for field type_name
 }
 
 func init() { file_wiretire_proto_init() }
@@ -8439,7 +8547,7 @@ func file_wiretire_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wiretire_proto_rawDesc), len(file_wiretire_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   109,
+			NumMessages:   111,
 			NumExtensions: 0,
 			NumServices:   8,
 		},

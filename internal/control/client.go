@@ -26,23 +26,65 @@ import (
 
 // ClientProfile stores non-secret local client configuration in <client-dir>/profile.json.
 type ClientProfile struct {
-	NetworkID string `json:"network_id"`
-	UserID    string `json:"user_id"`
-	DeviceID  string `json:"device_id"`
-	Endpoint  string `json:"endpoint"`
-	HasCA     bool   `json:"has_ca"`
+	NetworkID string   `json:"network_id"`
+	UserID    string   `json:"user_id"`
+	DeviceID  string   `json:"device_id"`
+	Endpoint  string   `json:"endpoint"`
+	Endpoints []string `json:"endpoints,omitempty"`
+	HasCA     bool     `json:"has_ca"`
+}
+
+// CandidateEndpoints returns the ordered, deduplicated list of control-plane endpoints to try.
+// When override is non-empty, only override is returned.
+func (p ClientProfile) CandidateEndpoints(override string) []string {
+	if strings.TrimSpace(override) != "" {
+		return []string{strings.TrimSpace(override)}
+	}
+	seen := make(map[string]bool, len(p.Endpoints)+1)
+	var out []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	add(p.Endpoint)
+	for _, ep := range p.Endpoints {
+		add(ep)
+	}
+	return out
 }
 
 // PendingEnrollmentState is stored locally while waiting for owner approval so retries reuse the same key.
 type PendingEnrollmentState struct {
-	NetworkID            string `json:"network_id"`
-	Endpoint             string `json:"endpoint"`
-	ServerFingerprint    string `json:"server_fingerprint"`
-	InviteID             string `json:"invite_id"`
-	EnrollmentID         string `json:"enrollment_id"`
-	UserID               string `json:"user_id"`
-	DeviceID             string `json:"device_id"`
-	PublicKeyFingerprint string `json:"public_key_fingerprint"`
+	NetworkID            string   `json:"network_id"`
+	Endpoint             string   `json:"endpoint"`
+	Endpoints            []string `json:"endpoints,omitempty"`
+	ServerFingerprint    string   `json:"server_fingerprint"`
+	CAPubKey             string   `json:"ca_pub,omitempty"`
+	InviteID             string   `json:"invite_id"`
+	EnrollmentID         string   `json:"enrollment_id"`
+	UserID               string   `json:"user_id"`
+	DeviceID             string   `json:"device_id"`
+	PublicKeyFingerprint string   `json:"public_key_fingerprint"`
+}
+
+func (p PendingEnrollmentState) CandidateEndpoints() []string {
+	seen := make(map[string]bool, len(p.Endpoints)+1)
+	var out []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	add(p.Endpoint)
+	for _, ep := range p.Endpoints {
+		add(ep)
+	}
+	return out
 }
 
 // ProbePinnedServer performs a TLS 1.3 handshake to endpoint and verifies the leaf certificate
@@ -85,6 +127,214 @@ func ProbePinnedServer(ctx context.Context, endpoint, expectedCertFP string) (*x
 		return nil, errors.New("failed to capture verified server certificate")
 	}
 	return verifiedLeaf, nil
+}
+
+// DialInviteEndpoints races all candidate cluster endpoints in an invite or pending enrollment
+// using staggered Happy-Eyeballs TLS 1.3 probes, accepting either the pinned ServerFingerprint
+// OR any valid KindNode leaf certificate signed by the network CA's Ed25519 public key (caPubBase64).
+func DialInviteEndpoints(
+	ctx context.Context,
+	networkID string,
+	endpoints []string,
+	expectedCertFP, caPubBase64 string,
+	now time.Time,
+) (*grpc.ClientConn, string, *x509.Certificate, error) {
+	ordered := OrderCandidateEndpoints(networkID, endpoints)
+	if len(ordered) == 0 {
+		return nil, "", nil, errors.New("no invite server endpoints provided")
+	}
+	if expectedCertFP == "" && caPubBase64 == "" {
+		return nil, "", nil, errors.New("expected server fingerprint or CA public key is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	verifyPeer := func(rawCerts [][]byte) (*x509.Certificate, error) {
+		if len(rawCerts) == 0 {
+			return nil, errors.New("server presented no certificate")
+		}
+		cert, err := x509.ParseCertificate(rawCerts[0])
+		if err != nil {
+			return nil, fmt.Errorf("parse server cert: %w", err)
+		}
+		if expectedCertFP != "" {
+			gotFP := pki.FingerprintCert(cert)
+			if subtle.ConstantTimeCompare([]byte(gotFP), []byte(expectedCertFP)) == 1 {
+				return cert, nil
+			}
+		}
+		if strings.TrimSpace(caPubBase64) != "" {
+			if verr := pki.VerifyNodeCertWithCAPubKey(cert, caPubBase64, networkID, now); verr == nil {
+				return cert, nil
+			}
+		}
+		if expectedCertFP != "" {
+			return nil, fmt.Errorf("server certificate fingerprint mismatch: got %s want %s", pki.FingerprintCert(cert), expectedCertFP)
+		}
+		return nil, errors.New("server certificate could not be verified against network CA")
+	}
+
+	probeOne := func(pctx context.Context, ep string, customDial func(context.Context, string) (net.Conn, error)) (*x509.Certificate, error) {
+		var leaf *x509.Certificate
+		host := ep
+		if h, _, serr := net.SplitHostPort(ep); serr == nil {
+			host = h
+		}
+		cfg := &tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			ServerName:         host,
+			InsecureSkipVerify: true, // Strictly verified by verifyPeer below.
+			NextProtos:         []string{"h2"},
+			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				c, verr := verifyPeer(rawCerts)
+				if verr != nil {
+					return verr
+				}
+				leaf = c
+				return nil
+			},
+		}
+		var raw net.Conn
+		var err error
+		if customDial != nil {
+			raw, err = customDial(pctx, ep)
+		} else {
+			d := &net.Dialer{Timeout: perEndpointDialTimeout}
+			raw, err = d.DialContext(pctx, "tcp", ep)
+		}
+		if err != nil {
+			return nil, err
+		}
+		tc := tls.Client(raw, cfg)
+		if herr := tc.HandshakeContext(pctx); herr != nil {
+			_ = raw.Close()
+			return nil, herr
+		}
+		_ = tc.Close()
+		if leaf == nil {
+			return nil, errors.New("failed to capture verified server certificate")
+		}
+		return leaf, nil
+	}
+
+	runRace := func(rctx context.Context, targets []string, customDial func(context.Context, string) (net.Conn, error)) (string, *x509.Certificate, []string) {
+		if len(targets) == 1 {
+			leaf, err := probeOne(rctx, targets[0], customDial)
+			if err != nil {
+				return "", nil, []string{fmt.Sprintf("%s: %v", targets[0], err)}
+			}
+			return targets[0], leaf, nil
+		}
+		raceCtx, cancelRace := context.WithCancel(rctx)
+		defer cancelRace()
+
+		type probeRes struct {
+			ep   string
+			leaf *x509.Certificate
+			err  error
+		}
+		resCh := make(chan probeRes, len(targets))
+		launched := 0
+		launchNext := func(ep string) {
+			launched++
+			go func(target string) {
+				attemptCtx, cancelAttempt := context.WithTimeout(raceCtx, perEndpointDialTimeout)
+				defer cancelAttempt()
+				leaf, err := probeOne(attemptCtx, target, customDial)
+				resCh <- probeRes{ep: target, leaf: leaf, err: err}
+			}(ep)
+		}
+
+		launchNext(targets[0])
+		nextIdx := 1
+		completed := 0
+		var errs []string
+		timer := time.NewTimer(happyEyeballsStaggerDelay)
+		defer timer.Stop()
+
+		for completed < launched || nextIdx < len(targets) {
+			select {
+			case <-rctx.Done():
+				return "", nil, append(errs, rctx.Err().Error())
+			case r := <-resCh:
+				completed++
+				if r.err == nil && r.leaf != nil {
+					cancelRace()
+					return r.ep, r.leaf, nil
+				}
+				errs = append(errs, fmt.Sprintf("%s: %v", r.ep, r.err))
+				if completed == launched && nextIdx < len(targets) {
+					launchNext(targets[nextIdx])
+					nextIdx++
+					timer.Reset(happyEyeballsStaggerDelay)
+				}
+			case <-timer.C:
+				if nextIdx < len(targets) {
+					launchNext(targets[nextIdx])
+					nextIdx++
+					if nextIdx < len(targets) {
+						timer.Reset(happyEyeballsStaggerDelay)
+					}
+				}
+			}
+		}
+		return "", nil, errs
+	}
+
+	var winningEP string
+	var winningLeaf *x509.Certificate
+	var winningDialer func(context.Context, string) (net.Conn, error)
+
+	ep, leaf, errs := runRace(ctx, ordered, nil)
+	if leaf != nil {
+		winningEP = ep
+		winningLeaf = leaf
+	} else if uDial := platformUnderlayDialer(); uDial != nil && ctx.Err() == nil {
+		var ipTargets []string
+		for _, cand := range ordered {
+			if h, _, serr := net.SplitHostPort(cand); serr == nil {
+				if ip := net.ParseIP(strings.TrimSpace(h)); ip != nil && ip.To4() != nil {
+					ipTargets = append(ipTargets, cand)
+				}
+			}
+		}
+		if len(ipTargets) > 0 {
+			ep2, leaf2, _ := runRace(ctx, ipTargets, uDial)
+			if leaf2 != nil {
+				winningEP = ep2
+				winningLeaf = leaf2
+				winningDialer = uDial
+			}
+		}
+	}
+	if winningLeaf == nil {
+		return nil, "", nil, fmt.Errorf("all %d cluster nodes unreachable (%s)", len(ordered), strings.Join(errs, "; "))
+	}
+
+	RememberReachableEndpoint(networkID, winningEP)
+	host := winningEP
+	if h, _, serr := net.SplitHostPort(winningEP); serr == nil {
+		host = h
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		ServerName:         host,
+		InsecureSkipVerify: true, // Strictly verified by verifyPeer below.
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			_, verr := verifyPeer(rawCerts)
+			return verr
+		},
+	}
+	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}
+	if winningDialer != nil {
+		dialOpts = append(dialOpts, grpc.WithContextDialer(winningDialer))
+	}
+	cc, err := grpc.NewClient(winningEP, dialOpts...)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return cc, winningEP, winningLeaf, nil
 }
 
 // DialPinnedFingerprint opens a gRPC connection over TLS 1.3 pinning the exact server certificate SHA-256 fingerprint.
@@ -230,8 +480,20 @@ func DialClientDirEndpoint(clientDir, overrideEndpoint string, nowFn func() time
 }
 
 // DialClientDirEndpointWithDialer allows injecting a custom outer TCP dialer (e.g. marked underlay socket in M09).
+// When overrideEndpoint is empty, it automatically fails over across all cluster endpoints in ClientProfile.
 func DialClientDirEndpointWithDialer(
 	clientDir, overrideEndpoint string,
+	nowFn func() time.Time,
+	outerDial func(context.Context, string) (net.Conn, error),
+) (*grpc.ClientConn, ClientProfile, error) {
+	return DialClientDirAllowedWithDialer(clientDir, overrideEndpoint, nil, nowFn, outerDial)
+}
+
+// DialClientDirAllowedWithDialer opens a cluster mTLS gRPC connection across all candidate endpoints
+// in ClientProfile (filtered by allowedHosts when non-empty).
+func DialClientDirAllowedWithDialer(
+	clientDir, overrideEndpoint string,
+	allowedEntries []string,
 	nowFn func() time.Time,
 	outerDial func(context.Context, string) (net.Conn, error),
 ) (*grpc.ClientConn, ClientProfile, error) {
@@ -239,8 +501,21 @@ func DialClientDirEndpointWithDialer(
 	if err != nil {
 		return nil, ClientProfile{}, err
 	}
+	candidates := prof.CandidateEndpoints(overrideEndpoint)
 	if overrideEndpoint != "" {
 		prof.Endpoint = overrideEndpoint
+	}
+	if len(allowedEntries) > 0 {
+		var filtered []string
+		for _, ep := range candidates {
+			if endpointMatchesAllowedList(ep, allowedEntries) {
+				filtered = append(filtered, ep)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, ClientProfile{}, fmt.Errorf("control endpoints %v are blocked by allowed_remote_entries %v", candidates, allowedEntries)
+		}
+		candidates = filtered
 	}
 	caPEM, err := os.ReadFile(filepath.Join(clientDir, "ca.crt"))
 	if err != nil {
@@ -254,11 +529,192 @@ func DialClientDirEndpointWithDialer(
 	if err != nil {
 		return nil, ClientProfile{}, fmt.Errorf("read device.key: %w", err)
 	}
-	cc, err := DialMTLSWithLeaderProxyDialer(prof.Endpoint, prof.NetworkID, caPEM, certPEM, keyPEM, nowFn, outerDial)
+	cc, err := DialMTLSClusterWithLeaderProxyDialer(candidates, prof.NetworkID, caPEM, certPEM, keyPEM, nowFn, outerDial)
 	if err != nil {
 		return nil, ClientProfile{}, err
 	}
 	return cc, prof, nil
+}
+
+func endpointMatchesAllowedList(endpoint string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	ep := strings.TrimSpace(endpoint)
+	host := ep
+	if h, _, err := net.SplitHostPort(ep); err == nil {
+		host = h
+	}
+	for _, a := range allowed {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		ah := a
+		if h, _, err := net.SplitHostPort(a); err == nil {
+			ah = h
+		}
+		if strings.EqualFold(ep, a) || strings.EqualFold(host, ah) {
+			return true
+		}
+	}
+	return false
+}
+
+// CollectClusterControlEndpoints queries NodesService.ListNodes and returns up to 8 diverse
+// control endpoints interleaved round-robin across all enabled controller nodes (placing preferredEP first).
+// Round-robin ordering ensures Happy-Eyeballs tries distinct physical nodes/countries within the first 500ms
+// and keeps QR-encoded InviteBundles comfortably within ISO/IEC 18004 Version 18 capacity.
+func CollectClusterControlEndpoints(ctx context.Context, cc *grpc.ClientConn, preferredEP string, extraFallbacks ...string) []string {
+	const maxInviteEndpoints = 10
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seen[ep] && len(out) < maxInviteEndpoints {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	add(preferredEP)
+	if cc != nil {
+		lctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		resp, err := pb.NewNodesServiceClient(cc).ListNodes(lctx, &pb.ListNodesRequest{})
+		cancel()
+		if err == nil {
+			var perNode [][]string
+			for _, n := range resp.GetNodes() {
+				if !n.GetEnabled() {
+					continue
+				}
+				if n.GetCapabilities() != nil && !n.GetCapabilities().GetController() {
+					continue
+				}
+				if len(n.GetEndpoints()) > 0 {
+					perNode = append(perNode, n.GetEndpoints())
+				}
+			}
+			for round := 0; len(out) < maxInviteEndpoints; round++ {
+				progressed := false
+				for _, eps := range perNode {
+					if round < len(eps) {
+						progressed = true
+						add(eps[round])
+					}
+				}
+				if !progressed {
+					break
+				}
+			}
+		}
+	}
+	for _, ep := range extraFallbacks {
+		add(ep)
+	}
+	return out
+}
+
+// SyncProfileEndpoints merges all enabled controller node endpoints into <clientDir>/profile.json
+// so the client automatically knows every cluster entry node if its initial node later goes offline.
+func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {
+	if strings.TrimSpace(clientDir) == "" || len(nodes) == 0 {
+		return false
+	}
+	prof, err := LoadClientProfile(clientDir)
+	if err != nil {
+		return false
+	}
+	seen := make(map[string]bool)
+	var merged []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			merged = append(merged, ep)
+		}
+	}
+	add(prof.Endpoint)
+	for _, n := range nodes {
+		if !n.GetEnabled() {
+			continue
+		}
+		if n.GetCapabilities() != nil && !n.GetCapabilities().GetController() {
+			continue
+		}
+		for _, ep := range n.GetEndpoints() {
+			add(ep)
+		}
+	}
+	for _, ep := range prof.Endpoints {
+		add(ep)
+	}
+	if len(merged) == len(prof.Endpoints) {
+		same := true
+		for i := range merged {
+			if merged[i] != prof.Endpoints[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	prof.Endpoints = merged
+	_ = writeJSONAtomic(filepath.Join(clientDir, "profile.json"), prof, 0o600)
+	return true
+}
+
+// ProbeAnyServerCertFP probes candidate endpoints in order (racing via Happy-Eyeballs) against caPEM
+// and returns the first reachable (endpoint, serverFingerprint) pair.
+func ProbeAnyServerCertFP(
+	ctx context.Context,
+	networkID string,
+	candidates []string,
+	caPEM []byte,
+	outerDial func(context.Context, string) (net.Conn, error),
+) (string, string, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return "", "", errors.New("invalid CA certificate PEM")
+	}
+	conn, chosenEP, err := raceDialControlEndpoints(ctx, networkID, candidates, outerDial)
+	if err != nil {
+		return "", "", err
+	}
+	defer conn.Close()
+
+	tc := tls.Client(conn, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // Strictly verified against caPEM + networkID + KindNode below.
+		NextProtos:         []string{"h2"},
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("no server TLS certificate")
+			}
+			leaf, perr := x509.ParseCertificate(rawCerts[0])
+			if perr != nil {
+				return perr
+			}
+			princ, verr := pki.VerifyCertificate(leaf, []string{string(caPEM)}, networkID, time.Now().UTC())
+			if verr != nil {
+				return verr
+			}
+			if princ.Kind != pki.KindNode {
+				return fmt.Errorf("expected KindNode server cert, got %s", princ.Kind)
+			}
+			return nil
+		},
+	})
+	defer tc.Close()
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return "", "", err
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return "", "", errors.New("no server TLS certificate")
+	}
+	return chosenEP, pki.FingerprintCert(certs[0]), nil
 }
 
 func LoadClientProfile(clientDir string) (ClientProfile, error) {
@@ -460,7 +916,7 @@ func JoinDeviceFlow(ctx context.Context, clientDir string, bundle pki.InviteBund
 	if err := hook("connect_pin"); err != nil {
 		return nil, err
 	}
-	cc, _, err := DialPinnedFingerprint(ctx, bundle.Endpoint, bundle.ServerFingerprint)
+	cc, chosenEP, _, err := DialInviteEndpoints(ctx, bundle.NetworkID, bundle.AllEndpoints(), bundle.ServerFingerprint, bundle.CAPubKey, time.Now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("connect pinned server: %w", err)
 	}
@@ -486,8 +942,10 @@ func JoinDeviceFlow(ctx context.Context, clientDir string, bundle pki.InviteBund
 	}
 	pending := PendingEnrollmentState{
 		NetworkID:            bundle.NetworkID,
-		Endpoint:             bundle.Endpoint,
+		Endpoint:             chosenEP,
+		Endpoints:            bundle.AllEndpoints(),
 		ServerFingerprint:    bundle.ServerFingerprint,
+		CAPubKey:             bundle.CAPubKey,
 		InviteID:             bundle.InviteID,
 		EnrollmentID:         resp.GetEnrollmentId(),
 		UserID:               bundle.TargetUserID,
@@ -515,7 +973,7 @@ func CompleteDeviceJoin(ctx context.Context, clientDir string, nowFn func() time
 		return nil, "", err
 	}
 
-	cc, _, err := DialPinnedFingerprint(ctx, pending.Endpoint, pending.ServerFingerprint)
+	cc, chosenEP, _, err := DialInviteEndpoints(ctx, pending.NetworkID, pending.CandidateEndpoints(), pending.ServerFingerprint, pending.CAPubKey, nowFn().UTC())
 	if err != nil {
 		return nil, "", fmt.Errorf("connect pinned server: %w", err)
 	}
@@ -563,7 +1021,8 @@ func CompleteDeviceJoin(ctx context.Context, clientDir string, nowFn func() time
 		NetworkID: pending.NetworkID,
 		UserID:    pending.UserID,
 		DeviceID:  pending.DeviceID,
-		Endpoint:  pending.Endpoint,
+		Endpoint:  chosenEP,
+		Endpoints: pending.CandidateEndpoints(),
 		HasCA:     false,
 	}
 	if err := writeJSONAtomic(filepath.Join(clientDir, "profile.json"), prof, 0o600); err != nil {
@@ -854,4 +1313,56 @@ func SetNodeLabel(ctx context.Context, cc *grpc.ClientConn, networkID, nodeID, n
 		return nil, 0, false, fmt.Errorf("Join(upsert %s): %w", nodeID, err)
 	}
 	return updated, joinResp.GetAck().GetCommittedRevision(), true, nil
+}
+
+// SetNodeEndpoints updates a node's advertised control/entry endpoints in Raft using NodesService
+// GetNode + Join (CmdUpsertNode) with optimistic concurrency (ExpectedRevision).
+func SetNodeEndpoints(ctx context.Context, cc *grpc.ClientConn, networkID, nodeID string, endpoints []string) (*pb.Node, uint64, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return nil, 0, errors.New("node_id is required")
+	}
+	var cleaned []string
+	for _, ep := range endpoints {
+		ep = strings.TrimSpace(ep)
+		if ep != "" {
+			cleaned = append(cleaned, ep)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, 0, errors.New("at least one endpoint host:port is required")
+	}
+
+	nCli := pb.NewNodesServiceClient(cc)
+	getResp, err := nCli.GetNode(ctx, &pb.GetNodeRequest{NodeId: nodeID})
+	if err != nil {
+		return nil, 0, fmt.Errorf("GetNode(%s): %w", nodeID, err)
+	}
+	cur := getResp.GetNode()
+	if cur == nil {
+		return nil, 0, fmt.Errorf("GetNode(%s): empty node response", nodeID)
+	}
+	if getResp.GetMeta().GetStale() {
+		return nil, 0, fmt.Errorf("refusing to update node %q from a stale replica (retry against Raft leader)", nodeID)
+	}
+
+	updated := proto.Clone(cur).(*pb.Node)
+	updated.Endpoints = cleaned
+
+	reqID, err := pki.GenerateRandomID("seteps")
+	if err != nil {
+		return nil, 0, err
+	}
+	joinResp, err := nCli.Join(ctx, &pb.JoinNodeRequest{
+		Header: &pb.WriteHeader{
+			NetworkId:        networkID,
+			RequestId:        reqID,
+			ExpectedRevision: getResp.GetMeta().GetConfigRevision(),
+		},
+		Node: updated,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("Join(upsert %s): %w", nodeID, err)
+	}
+	return updated, joinResp.GetAck().GetCommittedRevision(), nil
 }

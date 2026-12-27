@@ -221,11 +221,37 @@ class AppPolicyStore(context: Context) {
         return id to rev
     }
 
-    fun saveLastRoute(routeId: String, revision: Long) {
-        prefs.edit()
+    fun loadLastRouteName(): String =
+        prefs.getString(KEY_LAST_ROUTE_NAME, "") ?: ""
+
+    fun saveLastRoute(
+        routeId: String,
+        revision: Long,
+        routeName: String = "",
+        desiredActive: Boolean = routeId.isNotBlank()
+    ) {
+        val editor = prefs.edit()
             .putString(KEY_LAST_ROUTE_ID, routeId)
             .putLong(KEY_LAST_ROUTE_REV, revision)
-            .apply()
+            .putBoolean(KEY_DESIRED_ACTIVE, desiredActive)
+        if (routeName.isNotBlank() || routeId.isBlank()) {
+            editor.putString(KEY_LAST_ROUTE_NAME, routeName)
+        }
+        editor.apply()
+    }
+
+    fun isDesiredActive(): Boolean =
+        prefs.getBoolean(KEY_DESIRED_ACTIVE, false)
+
+    fun setDesiredActive(active: Boolean) {
+        prefs.edit().putBoolean(KEY_DESIRED_ACTIVE, active).apply()
+    }
+
+    fun loadAutoReconnectOnBoot(): Boolean =
+        prefs.getBoolean(KEY_AUTO_RECONNECT_ON_BOOT, true)
+
+    fun saveAutoReconnectOnBoot(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RECONNECT_ON_BOOT, enabled).apply()
     }
 
     companion object {
@@ -233,5 +259,8 @@ class AppPolicyStore(context: Context) {
         private const val KEY_PACKAGES = "policy_packages"
         private const val KEY_LAST_ROUTE_ID = "last_route_id"
         private const val KEY_LAST_ROUTE_REV = "last_route_revision"
+        private const val KEY_LAST_ROUTE_NAME = "last_route_name"
+        private const val KEY_DESIRED_ACTIVE = "vpn_desired_active"
+        private const val KEY_AUTO_RECONNECT_ON_BOOT = "auto_reconnect_on_boot"
     }
 }

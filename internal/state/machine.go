@@ -42,6 +42,7 @@ const (
 	CmdUpsertUser        CommandType = "upsert_user"
 	CmdUpsertDevice      CommandType = "upsert_device"
 	CmdRevokeDevice      CommandType = "revoke_device"
+	CmdDeleteDevice      CommandType = "delete_device"
 	CmdSaveRoute         CommandType = "save_route"
 	CmdRenameRoute       CommandType = "rename_route"
 	CmdDeleteRoute       CommandType = "delete_route"
@@ -408,6 +409,8 @@ func (m *Machine) Apply(cmd Command) (ApplyResult, error) {
 		err = m.applyUpsertDevice(cmd.Payload)
 	case CmdRevokeDevice:
 		err = m.applyRevokeDevice(cmd.Payload)
+	case CmdDeleteDevice:
+		err = m.applyDeleteDevice(cmd.ActorID, cmd.Payload)
 	case CmdSaveRoute:
 		routeRev, err = m.applySaveRoute(cmd.ActorID, cmd.Payload)
 	case CmdRenameRoute:
@@ -522,8 +525,10 @@ func (m *Machine) authorize(actorID string, typ CommandType) error {
 		return model.NewDomainError(codes.Unauthenticated, model.ReasonNone, model.ErrUnauthenticated,
 			fmt.Sprintf("unknown or disabled actor %q", actorID))
 	}
-	// Regular users may register their own granted peers via GetPreparedProfile.
-	if u.Role == model.RoleUser && typ == CmdUpsertPeer {
+	// Regular users may register their own granted peers via GetPreparedProfile,
+	// issue device invites strictly for their own user_id (enforced in applyCreateInvite),
+	// and delete their own already-revoked devices (enforced in applyDeleteDevice).
+	if u.Role == model.RoleUser && (typ == CmdUpsertPeer || typ == CmdCreateInvite || typ == CmdDeleteDevice) {
 		return nil
 	}
 	if u.Role != model.RoleOwner {
@@ -627,6 +632,12 @@ func (m *Machine) applyCreateInvite(actorID string, ts time.Time, raw json.RawMe
 				fmt.Sprintf("target user %q not found or disabled", inv.TargetUserID))
 		}
 	}
+	if actorUser, ok := m.state.Users[actorID]; ok && actorUser.Role != model.RoleOwner {
+		if inv.Kind != model.InviteDevice || inv.TargetUserID != actorID {
+			return model.NewDomainError(codes.PermissionDenied, model.ReasonNone, model.ErrPermissionDenied,
+				fmt.Sprintf("user %q (role=%s) may only create device invites for themselves", actorID, actorUser.Role))
+		}
+	}
 	if !inv.ExpiresAt.After(ts) {
 		return model.NewDomainError(codes.InvalidArgument, model.ReasonNone, model.ErrInvalidArgument,
 			"invite expires_at must be in the future")
@@ -676,11 +687,14 @@ func (m *Machine) applySubmitEnrollment(ts time.Time, raw json.RawMessage) (stri
 
 	switch inv.State {
 	case model.InvitePending:
-		// Ensure applicant_id does not collide with a different existing device/node identity.
+		// Ensure applicant_id does not collide with an active device or another user's device.
+		// Re-enrolling onto a revoked device of the SAME target user is permitted (rotates key & reconnects).
 		if inv.Kind == model.InviteDevice {
 			if existing, exists := m.state.Devices[p.ApplicantID]; exists && existing.PublicIdentity != p.PublicKeyFingerprint {
-				return "", "", false, model.NewDomainError(codes.AlreadyExists, model.ReasonNone, model.ErrInviteKeyMismatch,
-					fmt.Sprintf("device_id %q already registered with another key", p.ApplicantID))
+				if existing.State != model.DeviceRevoked || existing.UserID != inv.TargetUserID {
+					return "", "", false, model.NewDomainError(codes.AlreadyExists, model.ReasonNone, model.ErrInviteKeyMismatch,
+						fmt.Sprintf("device_id %q already registered with another key", p.ApplicantID))
+				}
 			}
 		}
 		if inv.Kind == model.InviteNode {
@@ -767,8 +781,10 @@ func (m *Machine) applyApproveEnrollment(actorID string, ts time.Time, raw json.
 				fmt.Sprintf("target user %q not found or disabled", enr.TargetUserID))
 		}
 		if existing, exists := m.state.Devices[enr.ApplicantID]; exists && existing.PublicIdentity != enr.PublicKeyFingerprint {
-			return model.NewDomainError(codes.AlreadyExists, model.ReasonNone, model.ErrInviteKeyMismatch,
-				fmt.Sprintf("device_id %q already registered with another key", enr.ApplicantID))
+			if existing.State != model.DeviceRevoked || existing.UserID != enr.TargetUserID {
+				return model.NewDomainError(codes.AlreadyExists, model.ReasonNone, model.ErrInviteKeyMismatch,
+					fmt.Sprintf("device_id %q already registered with another key", enr.ApplicantID))
+			}
 		}
 		m.state.Devices[enr.ApplicantID] = model.Device{
 			DeviceID:       enr.ApplicantID,
@@ -1009,6 +1025,36 @@ func (m *Machine) applyRevokeDevice(raw json.RawMessage) error {
 	return nil
 }
 
+type DeleteDevicePayload struct {
+	DeviceID string `json:"device_id"`
+}
+
+func (m *Machine) applyDeleteDevice(actorID string, raw json.RawMessage) error {
+	var p DeleteDevicePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return model.NewDomainError(codes.InvalidArgument, model.ReasonNone, model.ErrInvalidArgument, err.Error())
+	}
+	if p.DeviceID == "" {
+		return model.NewDomainError(codes.InvalidArgument, model.ReasonNone, model.ErrInvalidArgument, "device_id is required")
+	}
+	dev, ok := m.state.Devices[p.DeviceID]
+	if !ok {
+		return model.NewDomainError(codes.NotFound, model.ReasonNone, model.ErrNotFound,
+			fmt.Sprintf("device %q not found", p.DeviceID))
+	}
+	if u, uok := m.state.Users[actorID]; uok && u.Role == model.RoleUser && dev.UserID != actorID {
+		return model.NewDomainError(codes.PermissionDenied, model.ReasonNone, model.ErrPermissionDenied,
+			"regular user may only delete their own revoked devices")
+	}
+	if dev.State != model.DeviceRevoked {
+		return model.NewDomainError(codes.FailedPrecondition, model.ReasonNone, model.ErrInvalidArgument,
+			fmt.Sprintf("device %q must be revoked before it can be deleted (current state=%s)", p.DeviceID, dev.State))
+	}
+	m.deletePeersForDevice(p.DeviceID)
+	delete(m.state.Devices, p.DeviceID)
+	return nil
+}
+
 func (m *Machine) deletePeersForDevice(deviceID string) {
 	for k, peer := range m.state.Peers {
 		if peer.DeviceID == deviceID {
@@ -1181,11 +1227,15 @@ func (m *Machine) applyGrantRoute(raw json.RawMessage) error {
 	if p.Grant.PrincipalID == "" || p.Grant.RouteID == "" {
 		return model.NewDomainError(codes.InvalidArgument, model.ReasonNone, model.ErrInvalidArgument, "principal_id and route_id are required")
 	}
+	key := p.Grant.PrincipalID + ":" + p.Grant.RouteID
+	if len(p.Grant.Permissions) == 0 {
+		delete(m.state.Grants, key)
+		return nil
+	}
 	if _, ok := m.state.Routes[p.Grant.RouteID]; !ok {
 		return model.NewDomainError(codes.NotFound, model.ReasonNone, model.ErrNotFound,
 			fmt.Sprintf("route %q not found", p.Grant.RouteID))
 	}
-	key := p.Grant.PrincipalID + ":" + p.Grant.RouteID
 	m.state.Grants[key] = p.Grant
 	return nil
 }

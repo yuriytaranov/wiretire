@@ -14,6 +14,7 @@ import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.wiretire.android.MainActivity
@@ -27,14 +28,20 @@ import com.wiretire.android.policy.PolicyEvaluation
 import com.wiretire.android.security.KeystoreVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 
 data class VpnRuntimeState(
     val active: Boolean = false,
@@ -71,11 +78,15 @@ class WireTireVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val opMutex = Mutex()
     private var tunPfd: ParcelFileDescriptor? = null
+    private var trafficMonitorJob: Job? = null
+    private var bootRestoreJob: Job? = null
+    private val netReadySignal = Channel<Unit>(Channel.CONFLATED)
     private var networkCallbackRegistered = false
     private var pkgReceiverRegistered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            netReadySignal.trySend(Unit)
             if (tunPfd != null) {
                 Log.i(TAG, "Underlying network available; rebinding protected WireTire sockets")
                 scope.launch { GoBridge.notifyNetworkChanged() }
@@ -136,6 +147,9 @@ class WireTireVpnService : VpnService() {
         val action = intent?.action ?: ACTION_CONNECT
         when (action) {
             ACTION_DISCONNECT, ACTION_STOP_FROM_NOTIFICATION -> {
+                bootRestoreJob?.cancel()
+                bootRestoreJob = null
+                AppPolicyStore(this).setDesiredActive(false)
                 scope.launch {
                     opMutex.withLock {
                         teardownTunnelLocked(reason = "manual", errorMessage = "", stopServiceAfter = true)
@@ -149,30 +163,58 @@ class WireTireVpnService : VpnService() {
                 if (!cur.active || cur.routeId.isEmpty()) {
                     return START_NOT_STICKY
                 }
-                startForegroundCompat("Переприменение политики…", "Маршрут ${cur.routeName}")
+                startForegroundCompat(notificationTitleFor(cur.routeName.ifBlank { cur.routeId }))
                 scope.launch {
                     opMutex.withLock {
                         val policy = AppPolicyStore(this@WireTireVpnService).loadPolicy()
-                        connectInternalLocked(cur.routeId, cur.revision, policy)
+                        connectInternalLocked(cur.routeId, cur.revision, policy, cur.routeName)
                     }
                 }
                 return START_STICKY
             }
 
+            ACTION_BOOT_RESTORE, VpnService.SERVICE_INTERFACE -> {
+                val store = AppPolicyStore(this)
+                val (savedId, savedRev) = store.loadLastRoute()
+                val routeId = intent?.getStringExtra(EXTRA_ROUTE_ID)?.ifBlank { savedId } ?: savedId
+                val revision = intent?.getLongExtra(EXTRA_REVISION, savedRev) ?: savedRev
+                val routeNameHint = intent?.getStringExtra(EXTRA_ROUTE_NAME)
+                    ?.ifBlank { store.loadLastRouteName() }
+                    ?: store.loadLastRouteName()
+                if (routeId.isBlank() || VpnService.prepare(this) != null) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                store.setDesiredActive(true)
+                startForegroundCompat(
+                    notificationTitleFor(routeNameHint.ifBlank { routeId }),
+                    "Ожидание сети…"
+                )
+                startResilientBootConnect(routeId, revision, routeNameHint)
+                return START_STICKY
+            }
+
             ACTION_CONNECT -> {
+                bootRestoreJob?.cancel()
+                bootRestoreJob = null
+                val store = AppPolicyStore(this)
                 val routeId = intent?.getStringExtra(EXTRA_ROUTE_ID)
-                    ?: AppPolicyStore(this).loadLastRoute().first
+                    ?: store.loadLastRoute().first
                 val revision = intent?.getLongExtra(EXTRA_REVISION, 0L)
-                    ?: AppPolicyStore(this).loadLastRoute().second
+                    ?: store.loadLastRoute().second
+                val routeNameHint = intent?.getStringExtra(EXTRA_ROUTE_NAME)
+                    ?.ifBlank { store.loadLastRouteName() }
+                    ?: store.loadLastRouteName()
                 if (routeId.isBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundCompat("Подключение WireTire…", "Маршрут $routeId")
+                store.saveLastRoute(routeId, revision, routeNameHint, desiredActive = true)
+                startForegroundCompat(notificationTitleFor(routeNameHint.ifBlank { routeId }))
                 scope.launch {
                     opMutex.withLock {
                         val policy = AppPolicyStore(this@WireTireVpnService).loadPolicy()
-                        connectInternalLocked(routeId, revision, policy)
+                        connectInternalLocked(routeId, revision, policy, routeNameHint)
                     }
                 }
                 return START_STICKY
@@ -181,7 +223,52 @@ class WireTireVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun connectInternalLocked(routeId: String, revision: Long, policy: DeviceAppPolicy) {
+    /**
+     * Retries connecting after OS boot / Always-On VPN startup while Wi-Fi or cellular data is
+     * still associating, waking immediately as soon as [networkCallback] reports an online network.
+     */
+    private fun startResilientBootConnect(routeId: String, revision: Long, routeNameHint: String) {
+        bootRestoreJob?.cancel()
+        bootRestoreJob = scope.launch {
+            val backoffsMs = longArrayOf(1500L, 2500L, 4000L, 6000L, 10000L, 15000L)
+            var attempt = 0
+            while (isActive) {
+                val keepTrying = opMutex.withLock {
+                    if (_runtimeState.value.active && _runtimeState.value.routeId == routeId) {
+                        return@withLock false
+                    }
+                    val policy = AppPolicyStore(this@WireTireVpnService).loadPolicy()
+                    connectInternalLocked(
+                        routeId = routeId,
+                        revision = revision,
+                        policy = policy,
+                        routeNameHint = routeNameHint,
+                        keepAliveOnTransientFailure = attempt < 18
+                    )
+                }
+                if (!keepTrying || _runtimeState.value.active) {
+                    break
+                }
+                val waitMs = backoffsMs[attempt.coerceAtMost(backoffsMs.lastIndex)]
+                attempt++
+                withTimeoutOrNull(waitMs) {
+                    netReadySignal.receive()
+                }
+            }
+        }
+    }
+
+    /**
+     * @return true if caller should keep retrying (only when [keepAliveOnTransientFailure] is true
+     *         and the failure was a transient early-boot network error rather than policy/revoke).
+     */
+    private fun connectInternalLocked(
+        routeId: String,
+        revision: Long,
+        policy: DeviceAppPolicy,
+        routeNameHint: String = "",
+        keepAliveOnTransientFailure: Boolean = false
+    ): Boolean {
         val lockdown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) isLockdownEnabled else false
 
         // 1. Strictly evaluate local device-wide app policy BEFORE touching any existing active tunnel!
@@ -200,12 +287,9 @@ class WireTireVpnService : VpnService() {
                 stopSelf()
             } else {
                 // Previous working tunnel & actual policy stay preserved!
-                updateNotification(
-                    "WireTire · ${prev.routeName.ifBlank { prev.routeId }}",
-                    "Выход: ${prev.exitId} · ${prev.appliedPolicyMode.titleRu} (ошибка новой политики)"
-                )
+                updateNotification(notificationTitleFor(prev.routeName.ifBlank { prev.routeId }))
             }
-            return
+            return false
         }
         val validPolicy = eval as PolicyEvaluation.Valid
 
@@ -284,15 +368,9 @@ class WireTireVpnService : VpnService() {
                 throw IllegalStateException(tunSnap.lastError.ifBlank { "Туннель не прошёл проверку DNS через выход" })
             }
 
-            AppPolicyStore(this).saveLastRoute(prep.routeId, prep.revision)
-
-            val displayName = prep.routeName.ifBlank { prep.routeId }
-            val policyLabel = when (validPolicy.mode) {
-                AppPolicyMode.ALL -> "Все приложения"
-                AppPolicyMode.INCLUDE -> "Только выбранные (${validPolicy.effectivePackages.size})"
-                AppPolicyMode.EXCLUDE -> "Кроме выбранных (${validPolicy.effectivePackages.size})"
-            }
-            updateNotification("WireTire · $displayName (v${prep.revision})", "Выход: ${prep.exitId} · $policyLabel")
+            val displayName = prep.routeName.ifBlank { routeNameHint.ifBlank { prep.routeId } }
+            AppPolicyStore(this).saveLastRoute(prep.routeId, prep.revision, displayName, desiredActive = true)
+            updateNotification(notificationTitleFor(displayName), notificationTrafficTextFor(0L, 0L))
 
             _runtimeState.value = VpnRuntimeState(
                 active = true,
@@ -312,12 +390,41 @@ class WireTireVpnService : VpnService() {
                 revokedBySystem = false,
                 lastError = ""
             )
+            startTrafficMonitorLoop(displayName)
             Log.i(TAG, "WireTire VPN connected: route=${prep.routeId} rev=${prep.revision} tun=${prep.tunnelAddress} dns=${prep.dnsServer} policy=${validPolicy.mode.wireName}(${validPolicy.effectivePackages.size})")
+            return false
         } catch (t: Throwable) {
-            Log.e(TAG, "WireTire VPN connect failed: ${t.message}", t)
+            val msg = t.message ?: "Ошибка подключения VPN"
+            val isPermanentReject = msg.contains("DEVICE_REVOKED", ignoreCase = true) ||
+                msg.contains("Системное разрешение VPN", ignoreCase = true)
+            if (isPermanentReject) {
+                AppPolicyStore(this).setDesiredActive(false)
+            }
+            Log.e(TAG, "WireTire VPN connect failed (bootRetry=${keepAliveOnTransientFailure && !isPermanentReject}): $msg", t)
+            stopTrafficMonitorLoop()
             GoBridge.stopTunnel("connect_failed")
             runCatching { tunPfd?.close() }
             tunPfd = null
+
+            if (keepAliveOnTransientFailure && !isPermanentReject) {
+                val fallbackTitle = notificationTitleFor(routeNameHint.ifBlank { routeId })
+                updateNotification(fallbackTitle, "Ожидание сети…")
+                _runtimeState.value = VpnRuntimeState(
+                    active = false,
+                    connecting = true,
+                    connectingRouteId = routeId,
+                    routeId = routeId,
+                    routeName = routeNameHint,
+                    revision = revision,
+                    appliedPolicyMode = validPolicy.mode,
+                    appliedPackages = validPolicy.effectivePackages,
+                    lockdownEnabled = lockdown,
+                    revokedBySystem = false,
+                    lastError = ""
+                )
+                return true
+            }
+
             _runtimeState.value = VpnRuntimeState(
                 active = false,
                 connecting = false,
@@ -328,14 +435,16 @@ class WireTireVpnService : VpnService() {
                 appliedPackages = validPolicy.effectivePackages,
                 lockdownEnabled = lockdown,
                 revokedBySystem = false,
-                lastError = t.message ?: "Ошибка подключения VPN"
+                lastError = msg
             )
             stopForegroundCompat()
             stopSelf()
+            return false
         }
     }
 
     private fun teardownTunnelLocked(reason: String, errorMessage: String, stopServiceAfter: Boolean, revokedByOs: Boolean = false) {
+        stopTrafficMonitorLoop()
         GoBridge.stopTunnel(reason)
         runCatching { tunPfd?.close() }
         tunPfd = null
@@ -363,6 +472,9 @@ class WireTireVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "VpnService.onRevoke() called by Android OS")
+        bootRestoreJob?.cancel()
+        bootRestoreJob = null
+        AppPolicyStore(this).setDesiredActive(false)
         scope.launch {
             opMutex.withLock {
                 teardownTunnelLocked(
@@ -377,6 +489,9 @@ class WireTireVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        bootRestoreJob?.cancel()
+        bootRestoreJob = null
+        stopTrafficMonitorLoop()
         unregisterNetworkAndPackageWatchers()
         GoBridge.stopTunnel("service_destroyed")
         GoBridge.setSocketProtector(null)
@@ -440,31 +555,89 @@ class WireTireVpnService : VpnService() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(title: String, text: String): Notification {
+    internal fun notificationTitleFor(connectionName: String): String {
+        val clean = connectionName.trim()
+        return clean.ifEmpty { "VPN" }
+    }
+
+    internal fun formatRateBytesPerSec(bytesPerSec: Long): String {
+        val v = bytesPerSec.coerceAtLeast(0L)
+        return when {
+            v < 1024L -> "$v B/s"
+            v < 100L * 1024L -> String.format(Locale.US, "%.1f KB/s", v / 1024.0)
+            v < 1024L * 1024L -> "${v / 1024L} KB/s"
+            v < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB/s", v / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f GB/s", v / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    internal fun notificationTrafficTextFor(rxBytesPerSec: Long, txBytesPerSec: Long): String {
+        return "↓ ${formatRateBytesPerSec(rxBytesPerSec)}   ↑ ${formatRateBytesPerSec(txBytesPerSec)}"
+    }
+
+    private fun startTrafficMonitorLoop(initialRouteName: String) {
+        trafficMonitorJob?.cancel()
+        trafficMonitorJob = scope.launch {
+            val initStats = runCatching { GoBridge.tunnelStats() }.getOrNull()
+            var prevRx = initStats?.rxBytes ?: 0L
+            var prevTx = initStats?.txBytes ?: 0L
+            var prevTimeMs = SystemClock.elapsedRealtime()
+
+            while (isActive && tunPfd != null) {
+                delay(1500L)
+                if (tunPfd == null) break
+                val nowMs = SystemClock.elapsedRealtime()
+                val dtMs = (nowMs - prevTimeMs).coerceAtLeast(1L)
+                val cur = runCatching { GoBridge.tunnelStats() }.getOrNull() ?: continue
+                if (!cur.active) continue
+
+                val rxRate = if (cur.rxBytes >= prevRx) ((cur.rxBytes - prevRx) * 1000L / dtMs) else 0L
+                val txRate = if (cur.txBytes >= prevTx) ((cur.txBytes - prevTx) * 1000L / dtMs) else 0L
+                prevRx = cur.rxBytes
+                prevTx = cur.txBytes
+                prevTimeMs = nowMs
+
+                val rt = _runtimeState.value
+                if (rt.active) {
+                    val title = notificationTitleFor(rt.routeName.ifBlank { initialRouteName })
+                    updateNotification(title, notificationTrafficTextFor(rxRate, txRate))
+                }
+            }
+        }
+    }
+
+    private fun stopTrafficMonitorLoop() {
+        trafficMonitorJob?.cancel()
+        trafficMonitorJob = null
+    }
+
+    private fun buildNotification(
+        title: String,
+        trafficText: String = notificationTrafficTextFor(0L, 0L)
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             1,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val stopIntent = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, WireTireVpnService::class.java).setAction(ACTION_STOP_FROM_NOTIFICATION),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_wiretire_launcher)
+            .setSmallIcon(R.drawable.ic_wiretire_notification)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(trafficText)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(0, "Отключить", stopIntent)
             .build()
     }
 
-    private fun startForegroundCompat(title: String, text: String) {
-        val notif = buildNotification(title, text)
+    private fun startForegroundCompat(
+        title: String,
+        trafficText: String = notificationTrafficTextFor(0L, 0L)
+    ) {
+        val notif = buildNotification(title, trafficText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -472,9 +645,12 @@ class WireTireVpnService : VpnService() {
         }
     }
 
-    private fun updateNotification(title: String, text: String) {
+    private fun updateNotification(
+        title: String,
+        trafficText: String = notificationTrafficTextFor(0L, 0L)
+    ) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(NOTIF_ID, buildNotification(title, text))
+        nm.notify(NOTIF_ID, buildNotification(title, trafficText))
     }
 
     private fun stopForegroundCompat() {
@@ -487,20 +663,37 @@ class WireTireVpnService : VpnService() {
         private const val NOTIF_ID = 1001
 
         const val ACTION_CONNECT = "com.wiretire.android.ACTION_CONNECT"
+        const val ACTION_BOOT_RESTORE = "com.wiretire.android.ACTION_BOOT_RESTORE"
         const val ACTION_DISCONNECT = "com.wiretire.android.ACTION_DISCONNECT"
         const val ACTION_REAPPLY_POLICY = "com.wiretire.android.ACTION_REAPPLY_POLICY"
         const val ACTION_STOP_FROM_NOTIFICATION = "com.wiretire.android.ACTION_STOP_FROM_NOTIFICATION"
         const val EXTRA_ROUTE_ID = "route_id"
         const val EXTRA_REVISION = "revision"
+        const val EXTRA_ROUTE_NAME = "route_name"
 
         private val _runtimeState = MutableStateFlow(VpnRuntimeState())
         val runtimeState: StateFlow<VpnRuntimeState> = _runtimeState.asStateFlow()
 
-        fun startConnect(context: Context, routeId: String, revision: Long = 0L) {
+        fun startConnect(context: Context, routeId: String, revision: Long = 0L, routeName: String = "") {
             val intent = Intent(context, WireTireVpnService::class.java).apply {
                 action = ACTION_CONNECT
                 putExtra(EXTRA_ROUTE_ID, routeId)
                 putExtra(EXTRA_REVISION, revision)
+                if (routeName.isNotBlank()) {
+                    putExtra(EXTRA_ROUTE_NAME, routeName)
+                }
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun startBootRestore(context: Context, routeId: String, revision: Long = 0L, routeName: String = "") {
+            val intent = Intent(context, WireTireVpnService::class.java).apply {
+                action = ACTION_BOOT_RESTORE
+                putExtra(EXTRA_ROUTE_ID, routeId)
+                putExtra(EXTRA_REVISION, revision)
+                if (routeName.isNotBlank()) {
+                    putExtra(EXTRA_ROUTE_NAME, routeName)
+                }
             }
             context.startForegroundService(intent)
         }

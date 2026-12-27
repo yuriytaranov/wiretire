@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -629,5 +631,214 @@ func TestM04_ResponseLossAfterCommitRetryViaAnotherNode(t *testing.T) {
 	}
 	if n1.srv.Store().ConfigRevision() != firstRev {
 		t.Fatalf("cross-node retry incremented ConfigRevision %d -> %d", firstRev, n1.srv.Store().ConfigRevision())
+	}
+}
+
+func TestLeaderChannel_MultiHopTransitWhenDirectEntryToForeignLeaderBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 3-node cluster: relay-a (entry), relay-b (transit), exit-a.
+	n1, ownerDir := startRaftNode1(t, "m04-multihop-net", "relay-a")
+	n2 := joinRaftNode(t, ownerDir, n1, "relay-b")
+	n3 := joinRaftNode(t, ownerDir, n2, "exit-a")
+
+	// Find a follower node that is NOT the current leader and block direct TCP from that follower to the leader,
+	// forcing LeaderChannel to transit via the remaining healthy intermediate node!
+	var leader, entryFollower, transitPeer *clusterNodeHarness
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, cand := range []*clusterNodeHarness{n1, n2, n3} {
+			if cs, ok := cand.srv.clusterStore(); ok && cs.IsLeader() {
+				leader = cand
+				break
+			}
+		}
+		if leader != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if leader == nil {
+		t.Fatal("no Raft leader elected")
+	}
+	for _, cand := range []*clusterNodeHarness{n1, n2, n3} {
+		if cand.id == leader.id {
+			continue
+		}
+		if entryFollower == nil {
+			entryFollower = cand
+		} else {
+			transitPeer = cand
+		}
+	}
+
+	// Simulate asymmetric WAN filter: entryFollower CANNOT dial leader.ctrlAddr directly over TCP,
+	// while entryFollower -> transitPeer and transitPeer -> leader remain reachable.
+	entryFollower.srv.leaderTCPDial = func(dctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+		if addr == leader.ctrlAddr {
+			return nil, fmt.Errorf("simulated WAN block to elected leader %s", addr)
+		}
+		d := &net.Dialer{Timeout: timeout}
+		return d.DialContext(dctx, "tcp", addr)
+	}
+
+	// Client connects ONLY to entryFollower and executes mutating RPCs (UpsertUser + SubmitCSR/GetResult).
+	ccEntry, prof, err := DialClientDirEndpoint(ownerDir, entryFollower.ctrlAddr, nil)
+	if err != nil {
+		t.Fatalf("Dial entryFollower %s: %v", entryFollower.id, err)
+	}
+	defer ccEntry.Close()
+
+	uResp, err := pb.NewUsersServiceClient(ccEntry).UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: "multihop-u1"},
+		User:   &pb.User{UserId: "remote-user", Role: pb.UserRole_USER_ROLE_USER, Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("UpsertUser via multi-hop LeaderChannel (%s -> %s -> %s) failed: %v",
+			entryFollower.id, transitPeer.id, leader.id, err)
+	}
+	if err := entryFollower.srv.WaitUntilSynced(ctx, uResp.GetAck().GetCommittedRevision()); err != nil {
+		t.Fatalf("entryFollower did not sync committed rev: %v", err)
+	}
+}
+
+func TestMultiNodeFailoverInviteAndControlPlane(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 3-node cluster: relay-a, relay-b, exit-a.
+	n1, ownerDir := startRaftNode1(t, "m04-anynode-failover", "relay-a")
+	n2 := joinRaftNode(t, ownerDir, n1, "relay-b")
+	n3 := joinRaftNode(t, ownerDir, n2, "exit-a")
+
+	var leader, follower *clusterNodeHarness
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, cand := range []*clusterNodeHarness{n1, n2, n3} {
+			if cs, ok := cand.srv.clusterStore(); ok && cs.IsLeader() {
+				leader = cand
+			} else {
+				follower = cand
+			}
+		}
+		if leader != nil && follower != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if leader == nil || follower == nil {
+		t.Fatal("expected elected leader and follower")
+	}
+
+	// Open a blackhole TCP listener that accepts and hangs (simulating ISP timeout/drop) plus a closed port.
+	blackholeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackholeLn.Close()
+	go func() {
+		for {
+			c, aerr := blackholeLn.Accept()
+			if aerr != nil {
+				return
+			}
+			// Never send TLS ServerHello — simulates DPI/ISP timeout!
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	closedAddr := reserveFreeAddr(t)
+
+	ccOwner, ownerProf, err := DialClientDir(ownerDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ccOwner.Close()
+
+	caPEM, err := os.ReadFile(filepath.Join(ownerDir, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPubB64, err := pki.ExtractCAPubKeyBase64(caPEM)
+	if err != nil {
+		t.Fatalf("ExtractCAPubKeyBase64: %v", err)
+	}
+
+	invResp, err := pb.NewEnrollmentServiceClient(ccOwner).CreateInvite(ctx, &pb.CreateInviteRequest{
+		Header:       &pb.WriteHeader{NetworkId: ownerProf.NetworkID, RequestId: "anynode-inv-1"},
+		TargetUserId: "owner",
+		InviteKind:   "device",
+		TtlNs:        int64(10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+
+	// Invite lists TWO dead/blackholed endpoints FIRST, and ONLY follower.ctrlAddr as the 3rd fallback,
+	// AND pins leader's cert fingerprint (NOT follower's!) while carrying ca_pub!
+	_, leaderFP, err := ProbeAnyServerCertFP(ctx, ownerProf.NetworkID, []string{leader.ctrlAddr}, caPEM, nil)
+	if err != nil {
+		t.Fatalf("ProbeAnyServerCertFP: %v", err)
+	}
+	bundle := pki.InviteBundle{
+		Version:           1,
+		NetworkID:         ownerProf.NetworkID,
+		InviteID:          invResp.GetInviteId(),
+		InviteToken:       invResp.GetInviteToken(),
+		Kind:              "device",
+		TargetUserID:      "owner",
+		Endpoint:          blackholeLn.Addr().String(),
+		Endpoints:         []string{blackholeLn.Addr().String(), closedAddr, follower.ctrlAddr},
+		ServerFingerprint: leaderFP,
+		CAPubKey:          caPubB64,
+		ExpiresAt:         time.Unix(0, invResp.GetExpiresAtUnixNs()).UTC(),
+	}
+
+	// 1. JoinDeviceFlow must fail over past both unreachable nodes to the reachable follower!
+	newDevDir := t.TempDir()
+	pend, err := JoinDeviceFlow(ctx, newDevDir, bundle, "desktop-1", nil)
+	if err != nil {
+		t.Fatalf("JoinDeviceFlow across unreachable nodes failed: %v", err)
+	}
+	if pend.Endpoint != follower.ctrlAddr {
+		t.Fatalf("expected winning endpoint %s, got %s", follower.ctrlAddr, pend.Endpoint)
+	}
+
+	// 2. Owner approves, and CompleteDeviceJoin also succeeds via the sole reachable follower.
+	if err := ApproveEnrollmentFlow(ctx, ownerDir, pend.EnrollmentID, pend.PublicKeyFingerprint, 0, nil); err != nil {
+		t.Fatalf("ApproveEnrollmentFlow: %v", err)
+	}
+	if err := follower.srv.WaitUntilSynced(ctx, leader.srv.Store().ConfigRevision()); err != nil {
+		t.Fatalf("WaitUntilSynced: %v", err)
+	}
+	devProf, st, err := CompleteDeviceJoin(ctx, newDevDir, nil)
+	if err != nil || st != "approved" {
+		t.Fatalf("CompleteDeviceJoin: st=%s err=%v", st, err)
+	}
+
+	// 3. Control-plane failover: overwrite profile.json primary Endpoint with blackhole, keeping follower in Endpoints.
+	// Both read RPCs (ListNodes) and leader-write RPCs (UpsertUser via LeaderChannel!) must succeed automatically!
+	devProf.Endpoint = blackholeLn.Addr().String()
+	devProf.Endpoints = []string{blackholeLn.Addr().String(), closedAddr, follower.ctrlAddr}
+	if err := writeJSONAtomic(filepath.Join(newDevDir, "profile.json"), devProf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	RememberReachableEndpoint(devProf.NetworkID, blackholeLn.Addr().String()) // clear cache to force real failover!
+
+	ccDev, _, err := DialClientDir(newDevDir, nil)
+	if err != nil {
+		t.Fatalf("DialClientDir failover: %v", err)
+	}
+	defer ccDev.Close()
+
+	nodesResp, err := pb.NewNodesServiceClient(ccDev).ListNodes(ctx, &pb.ListNodesRequest{})
+	if err != nil || len(nodesResp.GetNodes()) != 3 {
+		t.Fatalf("ListNodes after control-plane failover: nodes=%d err=%v", len(nodesResp.GetNodes()), err)
+	}
+	if _, err := pb.NewUsersServiceClient(ccDev).UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: devProf.NetworkID, RequestId: "failover-write-1"},
+		User:   &pb.User{UserId: "guest-1", Role: pb.UserRole_USER_ROLE_USER, Enabled: true},
+	}); err != nil {
+		t.Fatalf("UpsertUser (write via follower LeaderChannel after primary node blackhole) failed: %v", err)
 	}
 }

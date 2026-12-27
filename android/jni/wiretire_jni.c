@@ -112,6 +112,15 @@ JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeGetSta
     return consume_go_string(env, res);
 }
 
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeGetCachedState(
+    JNIEnv *env, jclass cls, jstring configDir) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    char *res = wt_get_cached_state((char *)cDir);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    return consume_go_string(env, res);
+}
+
 JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativePrepareTunnel(
     JNIEnv *env, jclass cls, jstring configDir, jstring routeId, jlong revision) {
     (void)cls;
@@ -140,6 +149,13 @@ JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeStopTu
     const char *cReason = (*env)->GetStringUTFChars(env, reason, NULL);
     char *res = wt_stop_tunnel((char *)cReason);
     (*env)->ReleaseStringUTFChars(env, reason, cReason);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeTunnelStats(
+    JNIEnv *env, jclass cls) {
+    (void)cls;
+    char *res = wt_tunnel_stats();
     return consume_go_string(env, res);
 }
 
@@ -201,15 +217,19 @@ JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeRouteD
 }
 
 JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeInviteCreate(
-    JNIEnv *env, jclass cls, jstring configDir, jstring userId, jstring kind, jlong ttlSec) {
+    JNIEnv *env, jclass cls, jstring configDir, jstring userId, jstring kind, jlong ttlSec, jstring endpointOverride, jstring targetDeviceId) {
     (void)cls;
     const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
     const char *cUser = (*env)->GetStringUTFChars(env, userId, NULL);
     const char *cKind = (*env)->GetStringUTFChars(env, kind, NULL);
-    char *res = wt_invite_create((char *)cDir, (char *)cUser, (char *)cKind, (long long)ttlSec);
+    const char *cEp = (*env)->GetStringUTFChars(env, endpointOverride, NULL);
+    const char *cTargetDev = (*env)->GetStringUTFChars(env, targetDeviceId, NULL);
+    char *res = wt_invite_create_for_device((char *)cDir, (char *)cUser, (char *)cKind, (long long)ttlSec, (char *)cEp, (char *)cTargetDev);
     (*env)->ReleaseStringUTFChars(env, configDir, cDir);
     (*env)->ReleaseStringUTFChars(env, userId, cUser);
     (*env)->ReleaseStringUTFChars(env, kind, cKind);
+    (*env)->ReleaseStringUTFChars(env, endpointOverride, cEp);
+    (*env)->ReleaseStringUTFChars(env, targetDeviceId, cTargetDev);
     return consume_go_string(env, res);
 }
 
@@ -236,5 +256,75 @@ JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeRevoke
     (*env)->ReleaseStringUTFChars(env, configDir, cDir);
     (*env)->ReleaseStringUTFChars(env, deviceId, cDev);
     (*env)->ReleaseStringUTFChars(env, reason, cReason);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeDeleteDevice(
+    JNIEnv *env, jclass cls, jstring configDir, jstring deviceId) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    const char *cDev = (*env)->GetStringUTFChars(env, deviceId, NULL);
+    char *res = wt_delete_device((char *)cDir, (char *)cDev);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    (*env)->ReleaseStringUTFChars(env, deviceId, cDev);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeUserUpsert(
+    JNIEnv *env, jclass cls, jstring configDir, jstring userId, jstring role, jboolean enabled) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    const char *cUser = (*env)->GetStringUTFChars(env, userId, NULL);
+    const char *cRole = (*env)->GetStringUTFChars(env, role, NULL);
+    char *res = wt_user_upsert((char *)cDir, (char *)cUser, (char *)cRole, enabled ? 1 : 0);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    (*env)->ReleaseStringUTFChars(env, userId, cUser);
+    (*env)->ReleaseStringUTFChars(env, role, cRole);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeRouteSetGrant(
+    JNIEnv *env, jclass cls, jstring configDir, jstring userId, jstring routeId, jboolean granted) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    const char *cUser = (*env)->GetStringUTFChars(env, userId, NULL);
+    const char *cRoute = (*env)->GetStringUTFChars(env, routeId, NULL);
+    char *res = wt_route_set_grant((char *)cDir, (char *)cUser, (char *)cRoute, granted ? 1 : 0);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    (*env)->ReleaseStringUTFChars(env, userId, cUser);
+    (*env)->ReleaseStringUTFChars(env, routeId, cRoute);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeImportCA(
+    JNIEnv *env, jclass cls, jstring configDir, jstring rawContent, jstring passphrase) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    const char *cRaw = (*env)->GetStringUTFChars(env, rawContent, NULL);
+    const char *cPass = (*env)->GetStringUTFChars(env, passphrase, NULL);
+    char *res = wt_import_ca((char *)cDir, (char *)cRaw, (char *)cPass);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    (*env)->ReleaseStringUTFChars(env, rawContent, cRaw);
+    (*env)->ReleaseStringUTFChars(env, passphrase, cPass);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeRemoveLocalCA(
+    JNIEnv *env, jclass cls, jstring configDir) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    char *res = wt_remove_local_ca((char *)cDir);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    return consume_go_string(env, res);
+}
+
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeSetControlEndpoint(
+    JNIEnv *env, jclass cls, jstring configDir, jstring endpoint) {
+    (void)cls;
+    const char *cDir = (*env)->GetStringUTFChars(env, configDir, NULL);
+    const char *cEp = (*env)->GetStringUTFChars(env, endpoint, NULL);
+    char *res = wt_set_control_endpoint((char *)cDir, (char *)cEp);
+    (*env)->ReleaseStringUTFChars(env, configDir, cDir);
+    (*env)->ReleaseStringUTFChars(env, endpoint, cEp);
     return consume_go_string(env, res);
 }

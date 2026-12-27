@@ -1,0 +1,2757 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WireTire</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+  :root {
+    --bg: #0D131C;
+    --panel: #19232F;
+    --panel-hover: #1F2B3A;
+    --inset: #111B27;
+    --navbar: #131C27;
+    --menu: #223040;
+    --divider: #2B3543;
+    --text: #F3F6FA;
+    --muted: #A2AFC2;
+    --faint: #8392A7;
+    --accent: #69D4FF;
+    --accent-container: #16364A;
+    --accent-soft: rgba(105, 212, 255, 0.14);
+    --mint: #60E1B8;
+    --mint-soft: rgba(96, 225, 184, 0.14);
+    --amber: #FFCF84;
+    --amber-soft: rgba(255, 207, 132, 0.14);
+    --coral: #FFAAA4;
+    --coral-soft: rgba(255, 170, 164, 0.14);
+    --track-off: #354252;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Inter, Ubuntu, sans-serif;
+    font-size: 15px;
+    line-height: 1.42;
+    user-select: none;
+    overflow-x: hidden;
+  }
+  input, textarea, select, code, pre, .selectable { user-select: text; }
+
+  .screen-wrap {
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 18px 16px 96px;
+    min-height: 100vh;
+  }
+
+  /* Top App Bar (matches Android screens) */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    margin-bottom: 16px;
+    position: relative;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .topbar-title {
+    margin: 0;
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-title.sub {
+    font-size: 22px;
+  }
+
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease;
+  }
+  .icon-btn:hover { background: rgba(255, 255, 255, 0.07); }
+  .icon-btn.muted-icon { color: var(--muted); }
+  .icon-btn.muted-icon:hover { color: var(--text); }
+
+  /* Overflow Menu (⋮) */
+  .menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+  }
+  .overflow-menu {
+    position: absolute;
+    top: 44px;
+    right: 0;
+    min-width: 220px;
+    background: var(--menu);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
+    padding: 6px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+    z-index: 60;
+  }
+  .menu-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 450;
+    padding: 11px 14px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .menu-item:hover { background: rgba(255, 255, 255, 0.07); }
+  .menu-item.danger { color: var(--coral); }
+
+  /* Grouped 20px PanelContainer */
+  .panel {
+    background: var(--panel);
+    border-radius: 20px;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .panel-padded {
+    background: var(--panel);
+    border-radius: 20px;
+    padding: 18px;
+    margin-bottom: 16px;
+  }
+  .section-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--faint);
+    margin: 18px 6px 8px;
+  }
+  .section-label:first-child { margin-top: 4px; }
+
+  .divider {
+    height: 1px;
+    background: var(--divider);
+    margin: 0 16px;
+  }
+  .divider.full { margin: 0; }
+
+  /* Banners (Section 5 non-hideable states + feedback) */
+  .banner {
+    border-radius: 16px;
+    padding: 12px 15px;
+    margin-bottom: 14px;
+    font-size: 13.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--panel);
+    color: var(--text);
+  }
+  .banner.warn { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(255, 207, 132, 0.25); }
+  .banner.err { background: var(--coral-soft); color: var(--coral); border: 1px solid rgba(255, 170, 164, 0.28); }
+  .banner.ok { background: var(--mint-soft); color: var(--mint); border: 1px solid rgba(96, 225, 184, 0.25); }
+
+  /* Main Route Row (1:1 Android ui-01-routes.png) */
+  .route-item {
+    display: flex;
+    align-items: center;
+    min-height: 60px;
+    padding: 10px 14px 10px 18px;
+    gap: 6px;
+    transition: background 0.12s ease;
+  }
+  .route-item:hover { background: var(--panel-hover); }
+  .route-main {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+    padding: 4px 0;
+  }
+  .route-name {
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .route-name.active { color: var(--accent); }
+  .route-sub {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .route-sub.mint { color: var(--mint); }
+  .route-sub.cyan { color: var(--accent); }
+  .route-sub.amber { color: var(--amber); }
+  .route-sub.coral { color: var(--coral); }
+
+  /* Android Material3 Pill Switch with checkmark */
+  .wt-switch {
+    position: relative;
+    width: 52px;
+    height: 30px;
+    border-radius: 999px;
+    border: 2px solid #7E8B9B;
+    background: var(--track-off);
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: background 0.18s ease, border-color 0.18s ease, opacity 0.15s;
+    display: inline-flex;
+    align-items: center;
+  }
+  .wt-switch:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+  .wt-switch .knob {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #AEB9C7;
+    transform: translateX(4px);
+    transition: transform 0.18s cubic-bezier(0.2, 0.85, 0.3, 1), width 0.18s, height 0.18s, background 0.18s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: transparent;
+  }
+  .wt-switch.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .wt-switch.on.mint-on {
+    background: var(--mint);
+    border-color: var(--mint);
+  }
+  .wt-switch.on .knob {
+    width: 22px;
+    height: 22px;
+    background: #081824;
+    color: var(--accent);
+    transform: translateX(24px);
+  }
+  .wt-switch.on.mint-on .knob {
+    color: var(--mint);
+  }
+  .wt-switch.busy {
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
+  /* List Action Row (Owner screen & ⓘ sheet actions) */
+  .list-row {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    min-height: 56px;
+    padding: 12px 18px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    text-align: left;
+    font-size: 15.5px;
+    transition: background 0.12s ease;
+  }
+  .list-row:hover { background: var(--panel-hover); }
+  .list-row .row-icon {
+    width: 22px;
+    height: 22px;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .list-row.danger { color: var(--coral); }
+  .list-row.danger .row-icon { color: var(--coral); }
+  .list-row .row-body { flex: 1; min-width: 0; }
+  .list-row .row-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .list-row .row-trail {
+    color: var(--muted);
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .count-pill {
+    background: var(--accent-container);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .count-pill.amber {
+    background: var(--amber-soft);
+    color: var(--amber);
+  }
+
+  /* Primary Pill Button (1:1 Android Save button) */
+  .pill-btn {
+    width: 100%;
+    min-height: 50px;
+    border-radius: 999px;
+    border: none;
+    background: var(--accent);
+    color: #071520;
+    font-size: 15.5px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 12px 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: filter 0.14s ease, opacity 0.14s;
+  }
+  .pill-btn:hover { filter: brightness(1.06); }
+  .pill-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pill-btn.secondary {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--divider);
+  }
+  .pill-btn.secondary:hover { background: var(--panel-hover); }
+  .pill-btn.tonal {
+    background: var(--accent-container);
+    color: var(--accent);
+  }
+  .pill-btn.danger {
+    background: var(--coral-soft);
+    color: var(--coral);
+  }
+  .btn-sm {
+    min-height: 36px;
+    width: auto;
+    padding: 7px 14px;
+    font-size: 13.5px;
+    border-radius: 999px;
+  }
+
+  /* Inputs */
+  .field-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    margin: 0 4px 7px;
+  }
+  .wt-input, .wt-textarea, .wt-select {
+    width: 100%;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid transparent;
+    border-radius: 16px;
+    padding: 14px 16px;
+    font-size: 15.5px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  .wt-input.inset, .wt-textarea.inset, .wt-select.inset {
+    background: var(--inset);
+    border-color: var(--divider);
+  }
+  .wt-input:focus, .wt-textarea:focus, .wt-select:focus {
+    border-color: var(--accent);
+  }
+  .wt-textarea {
+    min-height: 86px;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .fp-box {
+    background: var(--inset);
+    border: 1px solid var(--divider);
+    border-radius: 14px;
+    padding: 12px 14px;
+    color: var(--mint);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    word-break: break-all;
+    line-height: 1.5;
+  }
+
+  /* Route Editor Vertical Timeline (1:1 Android ui-03-editor-before.png) */
+  .timeline {
+    margin-top: 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .tl-row {
+    display: flex;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .tl-rail {
+    width: 32px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .tl-line {
+    width: 2px;
+    flex: 1;
+    min-height: 10px;
+    background: #33465A;
+  }
+  .tl-line.hidden { background: transparent; }
+  .tl-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2.5px solid var(--accent);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .tl-dot.exit {
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tl-dot.exit::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .tl-plus-circle {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--accent-container);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 19px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .tl-card-wrap {
+    flex: 1;
+    padding: 6px 0;
+    min-width: 0;
+  }
+  .tl-node-card {
+    width: 100%;
+    border: 1px solid transparent;
+    background: var(--panel);
+    border-radius: 18px;
+    padding: 13px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text);
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .tl-node-card:hover {
+    background: var(--panel-hover);
+    border-color: rgba(105, 212, 255, 0.25);
+  }
+  .tl-role {
+    font-size: 12.5px;
+    color: var(--faint);
+    margin-bottom: 3px;
+  }
+  .tl-node-name {
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .tl-node-name.placeholder {
+    color: var(--muted);
+    font-weight: 450;
+  }
+  .tl-add-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-size: 15.5px;
+    font-weight: 600;
+    padding: 10px 4px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tl-add-btn:hover { filter: brightness(1.12); }
+  .tl-edge-warn {
+    font-size: 12.5px;
+    padding: 3px 8px 3px 0;
+    color: var(--coral);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tl-edge-warn.stale { color: var(--faint); }
+  .link-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  /* Bottom Sheet / Modal (1:1 Android ui-02-route-info.png) */
+  .sheet-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(4, 8, 14, 0.66);
+    z-index: 100;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    animation: fadeIn 0.14s ease-out;
+  }
+  .sheet {
+    width: 100%;
+    max-width: 520px;
+    max-height: 90vh;
+    overflow-y: auto;
+    background: var(--navbar);
+    border-top-left-radius: 26px;
+    border-top-right-radius: 26px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 10px 18px 26px;
+    box-shadow: 0 -12px 44px rgba(0, 0, 0, 0.55);
+    animation: slideUp 0.18s cubic-bezier(0.2, 0.85, 0.3, 1);
+  }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes slideUp { from { transform: translateY(36px); opacity: 0.7; } to { transform: translateY(0); opacity: 1; } }
+
+  .sheet-handle {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: #485668;
+    margin: 2px auto 14px;
+  }
+  .sheet-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+  .sheet-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  /* Path Visualization inside ⓘ Sheet */
+  .sheet-status {
+    font-size: 14px;
+    font-weight: 500;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .hop-path {
+    margin: 4px 2px 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .hop-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: relative;
+    padding: 6px 0;
+  }
+  .hop-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .hop-bullet {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    background: var(--navbar);
+    position: relative;
+    z-index: 2;
+  }
+  .hop-bullet.exit {
+    background: var(--accent);
+  }
+  .hop-conn {
+    width: 2px;
+    height: 16px;
+    background: #35506B;
+    margin-left: 5px;
+  }
+
+  /* Compact inline SOCKS port input inside ⓘ sheet */
+  .socks-port-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--inset);
+    border: 1px solid var(--divider);
+    border-radius: 10px;
+    padding: 3px 8px;
+    margin-top: 5px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .socks-port-input {
+    width: 58px;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    font-weight: 600;
+    outline: none;
+    padding: 1px 2px;
+  }
+  .mini-copy {
+    border: none;
+    background: var(--accent-container);
+    color: var(--accent);
+    border-radius: 7px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mini-copy:hover { filter: brightness(1.1); }
+
+  /* Bottom Navigation Bar (1:1 Android ui-01-routes.png) */
+  .bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 68px;
+    background: var(--navbar);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    z-index: 40;
+    padding: 0 16px;
+  }
+  .nav-tab {
+    flex: 1;
+    max-width: 180px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    padding: 6px 0;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .nav-pill {
+    width: 58px;
+    height: 30px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.16s ease, color 0.16s ease;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active { color: var(--accent); }
+  .nav-tab.active .nav-pill {
+    background: var(--accent-container);
+    color: var(--accent);
+  }
+
+  .kv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 11px 16px;
+    font-size: 13.5px;
+  }
+  .kv-key { color: var(--muted); flex-shrink: 0; }
+  .kv-val { color: var(--text); text-align: right; word-break: break-all; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const SESSION_TOKEN = "__WIRETIRE_SESSION_TOKEN__";
+
+let appState = null;
+let activeTab = parseHashTab(); // "routes" | "editor" | "network" | "device"
+let menuOpen = false;
+let toastMsg = null;
+let toastKind = "ok";
+let busyRoutes = {};
+
+// Active bottom sheet state:
+// null | { kind: "route", routeId, sub: null | "diag" | "tech" }
+//      | { kind: "picker", target: "entry" | "add_relay" | "exit" | "edit_relay", relayIdx: 0 }
+//      | { kind: "open_route" }
+//      | { kind: "apply_active", routeId, name, relays, exitId }
+//      | { kind: "owner", section: "nodes"|"cluster"|"devices"|"users"|"invites"|"grants"|"diag" }
+let activeSheet = null;
+let diagResult = null;
+let diagLoading = false;
+
+// Editor draft state
+let draft = { route_id: "", name: "", title_auto: true, entry: "", relays: [], exit_id: "" };
+let draftDirty = false;
+let draftInitialized = false;
+
+// Enrollment state
+let inviteInputText = "";
+let invitePreview = null;
+let fingerprintConfirmed = false;
+let enrollDeviceName = "desktop-1";
+
+// Owner & self-device invite state
+let createdInviteURI = "";
+let createdInviteQR = "";
+let selfInviteURI = "";
+let selfInviteQR = "";
+let inviteKind = "device";
+let inviteUser = "";
+let inviteTTL = 900;
+
+function parseHashTab() {
+  const raw = (location.hash || "").replace(/^#/, "");
+  if (raw === "settings" || raw === "device") return "device";
+  if (raw === "devices" || raw === "mydevices") return "mydevices";
+  if (raw === "network") return "network";
+  if (raw === "editor") return "editor";
+  return "routes";
+}
+
+window.addEventListener("hashchange", () => {
+  setTab(parseHashTab(), true);
+});
+
+const ICONS = {
+  more: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`,
+  back: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>`,
+  close: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>`,
+  info: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none"/></svg>`,
+  check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
+  chevRight: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>`,
+  chevDown: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
+  routeTab: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.3"/><circle cx="18" cy="18" r="2.3"/><path d="M8.3 6H14a4 4 0 0 1 0 8h-4a4 4 0 0 0 0 8h5.7"/></svg>`,
+  edit: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+  pulse: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 12h4l2.2-4 3.6 8 2.2-4H21"/></svg>`,
+  trash: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6"/></svg>`,
+  nodes: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="4.5" r="2"/><circle cx="19" cy="16.5" r="2"/><circle cx="5" cy="16.5" r="2"/><path d="M12 6.5v3M14.2 13.3l3.1 2M9.8 13.3l-3.1 2"/></svg>`,
+  device: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="6" y="3" width="12" height="18" rx="2.5"/><path d="M11 17.5h2"/></svg>`,
+  users: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.2a4.5 4.5 0 0 1 4 4.8"/></svg>`,
+  invite: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="9.5" cy="8.5" r="3.3"/><path d="M3.5 19.5a6 6 0 0 1 12 0"/><path d="M19 8v6M16 11h6"/></svg>`,
+  shield: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>`,
+  brandLogo: `<svg width="56" height="56" viewBox="14 14 80 80" xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="bclip"><rect x="14" y="14" width="80" height="80" rx="18"/></clipPath><linearGradient id="bbg" gradientUnits="userSpaceOnUse" x1="10" y1="6" x2="98" y2="102"><stop offset="0%" stop-color="#080D14"/><stop offset="55%" stop-color="#0E1723"/><stop offset="100%" stop-color="#152538"/></linearGradient><linearGradient id="brt" gradientUnits="userSpaceOnUse" x1="33" y1="43" x2="75" y2="41"><stop offset="0%" stop-color="#69D4FF"/><stop offset="55%" stop-color="#5CE0DC"/><stop offset="100%" stop-color="#60E1B8"/></linearGradient></defs><g clip-path="url(#bclip)"><rect x="0" y="0" width="108" height="108" fill="url(#bbg)"/><circle cx="54" cy="54" r="32" fill="none" stroke="#69D4FF" stroke-opacity="0.14" stroke-width="1"/><path d="M33.2,42 A24,24 0 1,0 74.8,42" fill="none" stroke="#69D4FF" stroke-opacity="0.28" stroke-width="2.2" stroke-linecap="round"/><path d="M38.6,35.6 A24,24 0 0,1 69.4,35.6" fill="none" stroke="#69D4FF" stroke-opacity="0.20" stroke-width="1.8" stroke-linecap="round"/><path d="M34,42 L43,63 L54,46 L65,63 L74,42" fill="none" stroke="#69D4FF" stroke-opacity="0.16" stroke-width="9.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M34,42 L43,63 L54,46 L65,63 L74,42" fill="none" stroke="url(#brt)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="34" cy="42" r="4.1" fill="#69D4FF"/><circle cx="34" cy="42" r="1.8" fill="#0E1723"/><circle cx="54" cy="46" r="3.4" fill="#64DCDC"/><circle cx="54" cy="46" r="1.4" fill="#0E1723"/><circle cx="74" cy="42" r="6.8" fill="#60E1B8" fill-opacity="0.22"/><circle cx="74" cy="42" r="4.2" fill="#60E1B8"/></g></svg>`
+};
+
+async function api(path, body) {
+  const opts = {
+    method: body !== undefined ? "POST" : "GET",
+    headers: { "X-WireTire-Token": SESSION_TOKEN }
+  };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || ("HTTP " + resp.status));
+  }
+  return data;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function showToast(msg, kind = "ok") {
+  toastMsg = msg;
+  toastKind = kind;
+  render();
+  setTimeout(() => {
+    if (toastMsg === msg) {
+      toastMsg = null;
+      render();
+    }
+  }, 4500);
+}
+
+function nodeLabel(nodeId) {
+  if (!nodeId) return "—";
+  const n = (appState?.nodes || []).find(x => x.node_id === nodeId);
+  return (n && n.label) ? n.label : nodeId;
+}
+
+function getPrefMode(r) {
+  try {
+    const saved = localStorage.getItem("wt_mode_" + r.route_id);
+    if (saved === "system" && appState?.can_system_vpn) return "system";
+    if (saved === "socks5") return "socks5";
+  } catch (_) {}
+  if (r.autostart_mode === "system" && appState?.can_system_vpn) return "system";
+  if (r.autostart_mode === "socks5") return "socks5";
+  if (appState?.can_system_vpn && !appState?.system_vpn_route_id && !r.socks_port) return "system";
+  return "socks5";
+}
+
+function setPrefMode(routeId, mode) {
+  try { localStorage.setItem("wt_mode_" + routeId, mode); } catch (_) {}
+}
+
+function defaultSocksPort(route) {
+  if (route && route.socks_port > 0) return route.socks_port;
+  const used = new Set();
+  for (const r of (appState?.routes || [])) {
+    if (r.socks_port > 0 && r.route_id !== route?.route_id) used.add(r.socks_port);
+  }
+  let p = 23480;
+  while (used.has(p)) p++;
+  return p;
+}
+
+function findPrimaryRoute(st) {
+  if (!st) return null;
+  const routes = st.routes || [];
+  const pid = (st.primary_system_route_id || "").trim();
+  if (pid) {
+    const m = routes.find(r => r.route_id === pid);
+    if (m) return m;
+  }
+  const flagged = routes.find(r => r.is_primary_system);
+  if (flagged) return flagged;
+  const activeSys = (st.system_vpn_route_id || "").trim();
+  if (activeSys) {
+    const m = routes.find(r => r.route_id === activeSys);
+    if (m) return m;
+  }
+  return null;
+}
+
+async function setPrimaryRoute(routeId) {
+  const key = routeId || "_primary";
+  if (busyRoutes[key]) return;
+  busyRoutes[key] = true;
+  render();
+  try {
+    await api("/api/route/primary", { route_id: routeId });
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    delete busyRoutes[key];
+    render();
+  }
+}
+
+async function togglePrimaryHeroButton(routeId, ev) {
+  if (ev) ev.stopPropagation();
+  if (!appState || busyRoutes[routeId]) return;
+  const r = (appState.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+  const isSys = r.mode === "system" && r.vpn_state !== "off";
+  if (!isSys && !appState.can_system_vpn) {
+    showToast("Для основного VPN всей системы запустите службу wiretire.service", "err");
+    return;
+  }
+  busyRoutes[routeId] = true;
+  render();
+  try {
+    if (isSys) {
+      await api("/api/disconnect", { route_ref: routeId });
+    } else {
+      setPrefMode(routeId, "system");
+      const replace = Boolean(appState.system_vpn_route_id && appState.system_vpn_route_id !== routeId);
+      await api("/api/connect", { route_ref: routeId, mode: "system", replace });
+    }
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    delete busyRoutes[routeId];
+    render();
+  }
+}
+
+async function refreshState(force = false) {
+  try {
+    appState = await api(force ? "/api/state?refresh=1" : "/api/state");
+    // Enforce strict role boundaries (including back-history & lost grants):
+    if (!appState.is_owner) {
+      if (activeTab === "network") {
+        activeTab = "routes";
+        location.hash = "#routes";
+      }
+      if (activeSheet?.kind === "owner") activeSheet = null;
+    }
+    if (!appState.can_edit_routes && !appState.is_owner && activeTab === "editor") {
+      activeTab = "routes";
+      location.hash = "#routes";
+    }
+    if (!inviteUser && appState.user_id) {
+      inviteUser = appState.user_id;
+    }
+    if (!draftInitialized && (appState.can_edit_routes || appState.is_owner)) {
+      initBlankDraft();
+      draftInitialized = true;
+    }
+    render();
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function setTab(tab, fromHash = false) {
+  menuOpen = false;
+  if (appState && !appState.is_owner && tab === "network") tab = "routes";
+  if (appState && !appState.can_edit_routes && !appState.is_owner && tab === "editor") tab = "routes";
+  activeTab = tab;
+  if (!fromHash) {
+    const h = tab === "device" ? "settings" : tab;
+    if (location.hash !== "#" + h) history.replaceState(null, "", "#" + h);
+  }
+  render();
+}
+
+// --- Route Connection & Desktop Mode Actions ---
+
+async function toggleRouteMainSwitch(routeId, ev) {
+  if (ev) ev.stopPropagation();
+  if (!appState || busyRoutes[routeId]) return;
+  const r = (appState.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+
+  const isActive = r.mode !== "off" && r.vpn_state !== "off";
+  busyRoutes[routeId] = true;
+  render();
+  try {
+    if (isActive) {
+      await api("/api/disconnect", { route_ref: routeId });
+    } else {
+      const mode = getPrefMode(r);
+      if (mode === "system" && appState.can_system_vpn) {
+        const replace = Boolean(appState.system_vpn_route_id && appState.system_vpn_route_id !== routeId);
+        await api("/api/connect", { route_ref: routeId, mode: "system", replace });
+      } else {
+        const port = defaultSocksPort(r);
+        await api("/api/connect", { route_ref: routeId, mode: "socks5", socks_port: port });
+      }
+    }
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    delete busyRoutes[routeId];
+    render();
+  }
+}
+
+async function toggleSystemModeInSheet(routeId) {
+  if (!appState || busyRoutes[routeId]) return;
+  const r = (appState.routes || []).find(x => x.route_id === routeId);
+  if (!r || !appState.can_system_vpn) return;
+
+  const isSys = r.mode === "system" && r.vpn_state !== "off";
+  busyRoutes[routeId] = true;
+  render();
+  try {
+    if (isSys) {
+      await api("/api/disconnect", { route_ref: routeId });
+    } else {
+      setPrefMode(routeId, "system");
+      const replace = Boolean(appState.system_vpn_route_id && appState.system_vpn_route_id !== routeId);
+      await api("/api/connect", { route_ref: routeId, mode: "system", replace });
+    }
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    delete busyRoutes[routeId];
+    render();
+  }
+}
+
+async function toggleSocksModeInSheet(routeId) {
+  if (!appState || busyRoutes[routeId]) return;
+  const r = (appState.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+
+  const isSocks = r.mode === "socks5" && r.vpn_state !== "off";
+  const portEl = document.getElementById("sheet-socks-port");
+  const port = (portEl ? parseInt(portEl.value, 10) : 0) || defaultSocksPort(r);
+
+  busyRoutes[routeId] = true;
+  render();
+  try {
+    if (isSocks) {
+      await api("/api/disconnect", { route_ref: routeId });
+    } else {
+      setPrefMode(routeId, "socks5");
+      await api("/api/connect", { route_ref: routeId, mode: "socks5", socks_port: port });
+    }
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    delete busyRoutes[routeId];
+    render();
+  }
+}
+
+async function saveSocksPortInSheet(routeId, newPortStr) {
+  const r = (appState?.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+  const port = parseInt(newPortStr, 10);
+  if (!port || port < 1024 || port > 65535) {
+    showToast("Укажите порт SOCKS5 от 1024 до 65535", "warn");
+    render();
+    return;
+  }
+  if (port === r.socks_port) return;
+  try {
+    if (r.mode === "socks5" && r.vpn_state !== "off") {
+      await api("/api/connect", { route_ref: routeId, mode: "socks5", socks_port: port });
+      showToast("SOCKS5 переключён на 127.0.0.1:" + port);
+    } else {
+      await api("/api/binding", {
+        route_ref: routeId,
+        socks_port: port,
+        autostart: Boolean(r.autostart),
+        autostart_mode: r.autostart_mode || getPrefMode(r)
+      });
+      showToast("Порт SOCKS5 сохранён: " + port);
+    }
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function toggleAutostartInSheet(routeId) {
+  const r = (appState?.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+  const next = !r.autostart;
+  const mode = (r.mode !== "off" ? r.mode : (r.autostart_mode || getPrefMode(r)));
+  const port = defaultSocksPort(r);
+  try {
+    await api("/api/binding", {
+      route_ref: routeId,
+      socks_port: port,
+      autostart: next,
+      autostart_mode: mode
+    });
+    await refreshState(false);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function applyPublishedRevision(routeId) {
+  const r = (appState?.routes || []).find(x => x.route_id === routeId);
+  if (!r) return;
+  try {
+    const mode = r.mode !== "off" ? r.mode : getPrefMode(r);
+    const port = defaultSocksPort(r);
+    await api("/api/connect", {
+      route_ref: routeId,
+      mode,
+      socks_port: mode === "socks5" ? port : 0,
+      revision: r.active_revision,
+      replace: true
+    });
+    showToast("Новая версия маршрута применена");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function openRouteSheet(routeId, ev) {
+  if (ev) ev.stopPropagation();
+  diagResult = null;
+  activeSheet = { kind: "route", routeId, sub: null };
+  render();
+}
+
+async function runRouteCheckInSheet(routeId) {
+  activeSheet = { kind: "route", routeId, sub: "diag" };
+  diagLoading = true;
+  diagResult = null;
+  render();
+  try {
+    diagResult = await api("/api/route/check", { route_ref: routeId });
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    diagLoading = false;
+    render();
+  }
+}
+
+async function deleteRouteById(routeId, routeName) {
+  if (!confirm(`Удалить маршрут «${routeName || routeId}»?`)) return;
+  try {
+    await api("/api/route/delete", { route_id: routeId });
+    if (draft.route_id === routeId) initBlankDraft();
+    activeSheet = null;
+    showToast("Маршрут удалён");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+// --- Route Editor (1:1 Android vertical timeline) ---
+
+function autoTitleForDraft(d) {
+  const path = [d.entry, ...(d.relays || []), d.exit_id].filter(Boolean);
+  if (path.length === 0) return "";
+  return path.map(id => nodeLabel(id)).join(" → ").slice(0, 50);
+}
+
+function syncDraftAutoTitle() {
+  if (!draft.title_auto && draft.name.trim() !== "") return;
+  draft.name = autoTitleForDraft(draft);
+  draft.title_auto = true;
+}
+
+function onManualDraftNameInput(val) {
+  draft.name = val.slice(0, 50);
+  draft.title_auto = draft.name.trim() === "";
+  draftDirty = true;
+}
+
+function initBlankDraft() {
+  const enabled = (appState?.nodes || []).filter(n => n.enabled);
+  const relays = enabled.filter(n => n.can_relay);
+  const exits = enabled.filter(n => n.can_exit);
+  let entry = relays.length > 0 ? relays[0].node_id : "";
+  let exitId = "";
+  for (const ex of exits) {
+    if (ex.node_id !== entry) { exitId = ex.node_id; break; }
+  }
+  if (!exitId && exits.length > 0) {
+    exitId = exits[0].node_id;
+    if (entry === exitId) entry = "";
+  }
+  draft = { route_id: "", name: "", title_auto: true, entry, relays: [], exit_id: exitId };
+  draft.name = autoTitleForDraft(draft);
+  draftDirty = false;
+}
+
+function confirmDiscardDraftIfNeeded() {
+  if (!draftDirty) return true;
+  return confirm("В текущем черновике есть несохранённые изменения. Отменить их?");
+}
+
+function startNewRouteDraft() {
+  menuOpen = false;
+  if (!confirmDiscardDraftIfNeeded()) return;
+  initBlankDraft();
+  render();
+}
+
+function loadRouteIntoEditor(r) {
+  menuOpen = false;
+  if (activeTab === "editor" && !confirmDiscardDraftIfNeeded()) return;
+  const rels = r.relays || [];
+  const nextDraft = {
+    route_id: r.route_id || "",
+    name: r.name || "",
+    title_auto: false,
+    entry: rels.length > 0 ? rels[0] : "",
+    relays: rels.length > 1 ? rels.slice(1) : [],
+    exit_id: r.exit_id || ""
+  };
+  const autoName = autoTitleForDraft(nextDraft);
+  if (!nextDraft.name.trim() || nextDraft.name === autoName) {
+    nextDraft.title_auto = true;
+    nextDraft.name = autoName;
+  }
+  draft = nextDraft;
+  draftDirty = false;
+  draftInitialized = true;
+  activeSheet = null;
+  setTab("editor");
+}
+
+function pickDraftNode(target, nodeId, relayIdx = 0) {
+  if (target === "entry") {
+    draft.entry = nodeId; // "" means direct to Exit
+  } else if (target === "add_relay") {
+    // Always insert immediately BEFORE Exit! (If no Entry yet, becomes Entry; else pushed to end of relays before Exit)
+    if (!draft.entry) {
+      draft.entry = nodeId;
+    } else {
+      draft.relays.push(nodeId);
+    }
+  } else if (target === "exit") {
+    draft.exit_id = nodeId;
+  } else if (target === "replace_relay") {
+    draft.relays[relayIdx] = nodeId;
+  }
+  syncDraftAutoTitle();
+  draftDirty = true;
+  activeSheet = null;
+  render();
+}
+
+function moveIntermediateRelay(idx, dir) {
+  if (dir === -1 && idx === 0 && draft.entry) {
+    const tmp = draft.entry;
+    draft.entry = draft.relays[0];
+    draft.relays[0] = tmp;
+  } else {
+    const j = idx + dir;
+    if (j < 0 || j >= draft.relays.length) return;
+    const tmp = draft.relays[idx];
+    draft.relays[idx] = draft.relays[j];
+    draft.relays[j] = tmp;
+  }
+  syncDraftAutoTitle();
+  draftDirty = true;
+  activeSheet = null;
+  render();
+}
+
+function removeIntermediateRelay(idx) {
+  draft.relays.splice(idx, 1);
+  syncDraftAutoTitle();
+  draftDirty = true;
+  activeSheet = null;
+  render();
+}
+
+function findEdgeObs(src, dst) {
+  if (!appState || !appState.observations) return null;
+  return appState.observations.find(o => o.source === src && o.destination === dst && o.channel === "udp");
+}
+
+async function recheckEdge(src, dst) {
+  try {
+    await api("/api/edge/check", { source: src, destination: dst });
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function requestSaveDraft() {
+  const name = draft.name.trim();
+  if (!name) {
+    showToast("Укажите название маршрута", "warn");
+    return;
+  }
+  if (!draft.exit_id) {
+    showToast("Выберите выходную ноду", "warn");
+    return;
+  }
+  const relays = [];
+  if (draft.entry) relays.push(draft.entry);
+  for (const x of draft.relays) relays.push(x);
+
+  const activeRoute = draft.route_id
+    ? (appState?.routes || []).find(x => x.route_id === draft.route_id && x.mode !== "off" && x.vpn_state !== "off")
+    : null;
+
+  if (activeRoute) {
+    activeSheet = {
+      kind: "apply_active",
+      routeId: draft.route_id,
+      name,
+      relays,
+      exitId: draft.exit_id
+    };
+    render();
+    return;
+  }
+  await commitSaveDraft(draft.route_id, name, relays, draft.exit_id, false);
+}
+
+async function commitSaveDraft(routeId, name, relays, exitId, applyNow) {
+  try {
+    activeSheet = null;
+    await api("/api/route/save", {
+      route_id: routeId,
+      name,
+      relays,
+      exit_id: exitId,
+      allow_direct: relays.length === 0,
+      publish: true,
+      apply_now: applyNow
+    });
+    draftDirty = false;
+    showToast(applyNow ? "Маршрут сохранён и применён" : "Маршрут сохранён");
+    await refreshState(true);
+    setTab("routes");
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+// --- Enrollment (Two-step invite preview + fingerprint confirmation) ---
+
+async function previewInvite() {
+  const uri = inviteInputText.trim();
+  if (!uri) {
+    showToast("Вставьте код приглашения", "warn");
+    return;
+  }
+  try {
+    invitePreview = await api("/api/enroll/preview", { invite_uri: uri });
+    if (invitePreview && invitePreview.target_device_id) {
+      enrollDeviceName = invitePreview.target_device_id;
+    }
+    fingerprintConfirmed = false;
+    render();
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function resetInvitePreview() {
+  invitePreview = null;
+  fingerprintConfirmed = false;
+  render();
+}
+
+async function submitEnroll() {
+  if (!fingerprintConfirmed) return;
+  try {
+    await api("/api/enroll/submit", {
+      invite_uri: inviteInputText.trim(),
+      device_id: enrollDeviceName.trim() || "desktop-1"
+    });
+    invitePreview = null;
+    fingerprintConfirmed = false;
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function completeEnroll() {
+  try {
+    const res = await api("/api/enroll/complete", {});
+    if (res.status === "approved") {
+      showToast("Устройство подключено к сети");
+      await refreshState(true);
+    } else {
+      showToast("Заявка пока ожидает одобрения владельцем", "warn");
+    }
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+// --- Device & Owner Actions ---
+
+async function saveControlEndpoint() {
+  const ep = document.getElementById("ctrl-ep-input")?.value.trim() || "";
+  if (!ep) return;
+  try {
+    await api("/api/endpoint", { endpoint: ep });
+    showToast("Точка входа обновлена");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerToggleNode(nodeId, enabled) {
+  try {
+    const res = await api("/api/owner/node/enable", { node_id: nodeId, enabled });
+    const imp = (res.impacted_route_ids || []).length;
+    showToast((enabled ? "Нода включена" : "Нода переведена в Drain") + (imp ? ` · затронуто маршрутов: ${imp}` : ""));
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerRemoveNode(nodeId, oldVoters) {
+  const newVoters = Math.max(0, oldVoters - 1);
+  const oldQ = Math.floor(oldVoters / 2) + 1;
+  const newQ = newVoters > 0 ? (Math.floor(newVoters / 2) + 1) : 0;
+  if (!confirm(`Удалить ноду ${nodeId} из сети?\nКворум изменится: ${oldQ}/${oldVoters} → ${newQ}/${newVoters}`)) return;
+  try {
+    await api("/api/owner/node/remove", { node_id: nodeId, confirm_quorum_impact: true });
+    showToast("Нода удалена");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerCreateInvite() {
+  try {
+    const res = await api("/api/owner/invite/create", {
+      user_id: inviteUser.trim(),
+      kind: inviteKind,
+      ttl_sec: parseInt(inviteTTL, 10) || 900
+    });
+    createdInviteURI = res.invite_uri || "";
+    createdInviteQR = res.qr_svg || "";
+    render();
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerApproveCSR(id, fp) {
+  try {
+    await api("/api/owner/enrollment/approve", { enrollment_id: id, fingerprint: fp });
+    showToast("Заявка подписана и одобрена");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerRevokeDevice(devId) {
+  if (!confirm(`Отозвать доступ устройства «${devId}»?`)) return;
+  try {
+    await api("/api/owner/device/revoke", { device_id: devId, reason: "revoked by owner" });
+    showToast("Доступ устройства отозван");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerCreateUser() {
+  const uid = document.getElementById("new-user-id")?.value.trim() || "";
+  const role = document.getElementById("new-user-role")?.value || "user";
+  if (!uid) return;
+  try {
+    await api("/api/owner/user/upsert", { user_id: uid, role, enabled: true });
+    showToast("Пользователь добавлен");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerSetGrant(uid, rid, granted) {
+  try {
+    await api("/api/owner/grant/set", { user_id: uid, route_id: rid, granted });
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function ownerImportCA() {
+  const content = document.getElementById("ca-import-text")?.value.trim() || "";
+  const passphrase = document.getElementById("ca-import-pass")?.value || "";
+  if (!content) return;
+  try {
+    await api("/api/owner/ca/import", { content, passphrase });
+    showToast("Ключ подписи CA загружен");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+// --- Rendering Helpers ---
+
+function renderSwitch(isOn, onClickJS, opts = {}) {
+  const cls = ["wt-switch", isOn ? "on" : "", opts.mint ? "mint-on" : "", opts.busy ? "busy" : ""].filter(Boolean).join(" ");
+  return `
+    <button type="button" class="${cls}" ${opts.disabled ? "disabled" : ""} ${opts.title ? `title="${esc(opts.title)}"` : ""} onclick="${onClickJS}" aria-checked="${isOn}">
+      <span class="knob">${isOn ? ICONS.check : ""}</span>
+    </button>`;
+}
+
+function renderStatusBanners(st) {
+  let html = "";
+  if (toastMsg) {
+    html += `<div class="banner ${toastKind}"><span>${esc(toastMsg)}</span></div>`;
+  }
+  if (st.control_state === "revoked") {
+    html += `<div class="banner err"><span>Доступ к сети отозван. Получите новое приглашение у владельца сети.</span></div>`;
+  } else if (st.control_state === "unreachable" || st.control_state === "degraded") {
+    const anyLive = (st.routes || []).some(r => r.vpn_state === "connected");
+    html += `
+      <div class="banner warn">
+        <span>${anyLive ? "Управление недоступно. Туннель работает." : "Управление временно недоступно."}</span>
+        <button class="mini-copy" onclick="refreshState(true)">Обновить</button>
+      </div>`;
+  }
+  return html;
+}
+
+// 1. Enrollment Screen (Two-step verification matching Android)
+function renderEnrollmentScreen(st) {
+  if (st.pending_enrollment) {
+    const p = st.pending_enrollment;
+    return `
+      <div class="screen-wrap" style="padding-top:34px">
+        <div style="text-align:center;margin-bottom:22px">
+          ${ICONS.brandLogo}
+          <h1 style="margin:12px 0 6px;font-size:24px">Ожидается одобрение</h1>
+          <div style="color:var(--muted);font-size:14px">Сверьте отпечаток ключа устройства с владельцем сети</div>
+        </div>
+        ${toastMsg ? `<div class="banner ${toastKind}"><span>${esc(toastMsg)}</span></div>` : ""}
+        <div class="panel-padded">
+          <div style="margin-bottom:12px">
+            <div class="tl-role">Сеть и сервер</div>
+            <div style="font-weight:600">${esc(p.network_id)} · <span class="mono">${esc(p.endpoint)}</span></div>
+          </div>
+          <div style="margin-bottom:12px">
+            <div class="tl-role">Устройство</div>
+            <div class="mono" style="font-weight:600">${esc(p.device_id)}</div>
+          </div>
+          <div>
+            <div class="tl-role" style="margin-bottom:6px">Отпечаток ключа устройства (SHA-256)</div>
+            <div class="fp-box selectable">${esc(p.public_key_fingerprint)}</div>
+          </div>
+        </div>
+        <button class="pill-btn" onclick="completeEnroll()">Проверить одобрение</button>
+      </div>`;
+  }
+
+  return `
+    <div class="screen-wrap" style="padding-top:32px">
+      <div style="text-align:center;margin-bottom:24px">
+        ${ICONS.brandLogo}
+        <h1 style="margin:12px 0 6px;font-size:25px">WireTire</h1>
+        <div style="color:var(--muted);font-size:14px">Подключение компьютера к частной сети</div>
+      </div>
+      ${toastMsg ? `<div class="banner ${toastKind}"><span>${esc(toastMsg)}</span></div>` : ""}
+
+      ${!invitePreview ? `
+        <div style="margin-bottom:16px">
+          <label class="field-label">Код приглашения</label>
+          <textarea class="wt-textarea" placeholder="wiretire-invite://v1/..." oninput="inviteInputText=this.value">${esc(inviteInputText)}</textarea>
+        </div>
+        <button class="pill-btn" onclick="previewInvite()">Проверить</button>
+      ` : `
+        <div class="panel-padded">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <span style="font-weight:600;font-size:16px">Сверка параметров сети</span>
+            <button class="link-btn" onclick="resetInvitePreview()">Изменить код</button>
+          </div>
+          <div style="margin-bottom:10px">
+            <div class="tl-role">Сеть / Точка входа</div>
+            <div style="font-weight:500">${esc(invitePreview.network_id)} · <span class="mono">${esc(invitePreview.endpoint)}</span></div>
+          </div>
+          <div style="margin-bottom:12px">
+            <div class="tl-role">Пользователь</div>
+            <div>${esc(invitePreview.target_user_id)}</div>
+          </div>
+          <div style="margin-bottom:14px">
+            <div class="tl-role" style="margin-bottom:6px">Отпечаток сервера (SHA-256)</div>
+            <div class="fp-box selectable">${esc(invitePreview.server_fingerprint)}</div>
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:14px;color:var(--text);margin-bottom:14px">
+            <input type="checkbox" ${fingerprintConfirmed ? "checked" : ""} onchange="fingerprintConfirmed=this.checked;render()" style="margin-top:3px;accent-color:#69D4FF">
+            <span>Подтверждаю совпадение отпечатка сервера этой сети</span>
+          </label>
+          <div>
+            <label class="field-label">Имя этого компьютера</label>
+            <input type="text" class="wt-input inset" value="${esc(enrollDeviceName)}" oninput="enrollDeviceName=this.value" placeholder="desktop-1">
+          </div>
+        </div>
+        <button class="pill-btn" ${!fingerprintConfirmed ? "disabled" : ""} onclick="submitEnroll()">Подключить устройство</button>
+      `}
+    </div>`;
+}
+
+// 2. Main Routes Screen (1:1 Android ui-01-routes.png + subtle SOCKS/VPN subtitle when active)
+function renderRoutesScreen(st) {
+  const routes = st.routes || [];
+  let listHTML = "";
+
+  if (routes.length === 0) {
+    listHTML = `
+      <div class="panel-padded" style="text-align:center;padding:28px 20px">
+        <div style="color:var(--muted);margin-bottom:${(st.can_edit_routes || st.is_owner) ? "16px" : "0"}">
+          ${(st.can_edit_routes || st.is_owner) ? "Маршруты ещё не созданы" : "Вам пока не назначены маршруты"}
+        </div>
+        ${(st.can_edit_routes || st.is_owner) ? `<button class="pill-btn btn-sm" onclick="setTab('editor')">Создать маршрут</button>` : ""}
+      </div>`;
+  } else {
+    const primary = findPrimaryRoute(st);
+    let primaryHTML = "";
+    if (primary) {
+      const pIsSys = primary.mode === "system" && primary.vpn_state !== "off";
+      const pIsConn = primary.vpn_state === "connected" && pIsSys;
+      const pIsBusy = Boolean(busyRoutes[primary.route_id]) || (primary.mode === "system" && (primary.vpn_state === "connecting" || primary.vpn_state === "verifying"));
+      const pHasUpd = Boolean(pIsSys && primary.pinned_revision && primary.active_revision > primary.pinned_revision);
+      let pSub = "Весь трафик системы · отключено";
+      let pSubCls = "route-sub";
+      if (pIsSys && primary.problem_edge) {
+        pSub = `Нет связи · ${nodeLabel(primary.problem_edge.source)} → ${nodeLabel(primary.problem_edge.destination)}`;
+        pSubCls = "route-sub coral";
+      } else if (primary.mode === "system" && (primary.vpn_state === "error" || primary.vpn_state === "blocked")) {
+        pSub = primary.last_error || "Ошибка подключения";
+        pSubCls = "route-sub coral";
+      } else if (primary.mode === "system" && (primary.vpn_state === "connecting" || primary.vpn_state === "verifying" || primary.vpn_state === "retrying")) {
+        pSub = primary.vpn_state === "retrying" ? "Повтор подключения…" : "Подключение…";
+        pSubCls = "route-sub amber";
+      } else if (pIsConn) {
+        pSub = "Весь трафик ОС защищён" + (pHasUpd ? " · есть обновления" : "");
+        pSubCls = pHasUpd ? "route-sub amber" : "route-sub mint";
+      } else if (!st.can_system_vpn) {
+        pSub = "Отключено · требуется системная служба";
+      } else if (primary.mode === "socks5" && primary.vpn_state === "connected") {
+        pSub = `Основной VPN отключён · активен SOCKS5 :${primary.socks_port || 23480}`;
+        pSubCls = "route-sub cyan";
+      }
+
+      primaryHTML = `
+        <div class="section-label">Основной VPN</div>
+        <div class="panel" style="border:1px solid ${pIsConn ? "rgba(96,225,184,0.45)" : "rgba(105,212,255,0.28)"};margin-bottom:16px">
+          <div class="route-item" style="min-height:66px">
+            <div class="route-main" onclick="openRouteSheet('${esc(primary.route_id)}', event)">
+              <div class="route-name ${pIsConn ? "active" : ""}" style="font-size:16.5px;font-weight:600">${esc(primary.name || primary.route_id)}</div>
+              <div class="${pSubCls}">${esc(pSub)}</div>
+            </div>
+            <button type="button" class="icon-btn muted-icon" title="Сведения о маршруте" onclick="openRouteSheet('${esc(primary.route_id)}', event)">
+              ${ICONS.info}
+            </button>
+            <button type="button" class="pill-btn ${pIsSys ? "danger" : ""} btn-sm"
+                    style="width:auto;min-width:118px;padding:0 16px"
+                    ${(pIsBusy || (st.control_state === "revoked" && !pIsSys)) ? "disabled" : ""}
+                    onclick="togglePrimaryHeroButton('${esc(primary.route_id)}', event)">
+              ${pIsSys ? "Отключить" : "Подключить"}
+            </button>
+          </div>
+        </div>`;
+    }
+
+    const otherRoutes = primary ? routes.filter(x => x.route_id !== primary.route_id) : routes;
+    const rowsHTML = otherRoutes.map((r, idx) => {
+      const isSys = r.mode === "system" && r.vpn_state !== "off";
+      const isSocks = r.mode === "socks5" && r.vpn_state !== "off";
+      const isActive = isSys || isSocks;
+      const isConnected = r.vpn_state === "connected" && isActive;
+      const isBusy = Boolean(busyRoutes[r.route_id]) || r.vpn_state === "connecting" || r.vpn_state === "verifying";
+      const hasUpdate = Boolean(isActive && r.pinned_revision && r.active_revision > r.pinned_revision);
+
+      let subText = "";
+      let subCls = "route-sub";
+      if (isActive && r.problem_edge) {
+        subText = `Нет связи · ${nodeLabel(r.problem_edge.source)} → ${nodeLabel(r.problem_edge.destination)}`;
+        subCls = "route-sub coral";
+      } else if (r.vpn_state === "error" || r.vpn_state === "blocked") {
+        subText = r.last_error || "Ошибка подключения";
+        subCls = "route-sub coral";
+      } else if (r.vpn_state === "connecting" || r.vpn_state === "verifying" || r.vpn_state === "retrying") {
+        subText = r.vpn_state === "retrying" ? "Повтор подключения…" : "Подключение…";
+        subCls = "route-sub amber";
+      } else if (isConnected && isSys) {
+        subText = "Основной VPN" + (hasUpdate ? " · есть обновления" : "");
+        subCls = hasUpdate ? "route-sub amber" : "route-sub mint";
+      } else if (isConnected && isSocks) {
+        subText = `SOCKS5 · 127.0.0.1:${r.socks_port || 23480}` + (hasUpdate ? " · есть обновления" : "");
+        subCls = hasUpdate ? "route-sub amber" : "route-sub cyan";
+      } else if (r.autostart) {
+        const am = r.autostart_mode === "system" ? "Основной VPN" : `SOCKS5 :${r.socks_port || 23480}`;
+        subText = `Автозапуск · ${am}`;
+      }
+
+      return `
+        ${idx > 0 ? `<div class="divider"></div>` : ""}
+        <div class="route-item">
+          <div class="route-main" onclick="openRouteSheet('${esc(r.route_id)}', event)">
+            <div class="route-name ${isConnected ? "active" : ""}">${esc(r.name || r.route_id)}</div>
+            ${subText ? `<div class="${subCls}">${esc(subText)}</div>` : ""}
+          </div>
+          <button type="button" class="icon-btn muted-icon" title="Сведения о маршруте" onclick="openRouteSheet('${esc(r.route_id)}', event)">
+            ${ICONS.info}
+          </button>
+          ${renderSwitch(isActive, `toggleRouteMainSwitch('${esc(r.route_id)}', event)`, {
+            busy: isBusy,
+            disabled: st.control_state === "revoked" && !isActive
+          })}
+        </div>`;
+    }).join("");
+
+    listHTML = primaryHTML + (otherRoutes.length > 0
+      ? `${primary ? `<div class="section-label">Маршруты</div>` : ""}<div class="panel">${rowsHTML}</div>`
+      : "");
+  }
+
+  return `
+    <div class="topbar">
+      <h1 class="topbar-title">Маршруты</h1>
+      <button type="button" class="icon-btn" title="Меню" onclick="menuOpen=!menuOpen;render()">${ICONS.more}</button>
+      ${menuOpen ? `
+        <div class="menu-backdrop" onclick="menuOpen=false;render()"></div>
+        <div class="overflow-menu">
+          ${st.is_owner ? `<button class="menu-item" id="nav-owner-network" onclick="setTab('network')"><span>Управление сетью</span></button>` : ""}
+          <button class="menu-item" onclick="setTab('device')"><span>Устройство</span></button>
+          <button class="menu-item" onclick="menuOpen=false;refreshState(true)"><span>Обновить</span></button>
+        </div>` : ""}
+    </div>
+    ${renderStatusBanners(st)}
+    ${listHTML}`;
+}
+
+// 3. Route Editor Screen (1:1 Android ui-03-editor-before.png vertical timeline)
+function renderEditorScreen(st) {
+  const entryTitle = draft.entry ? nodeLabel(draft.entry) : "Прямой вход на выход";
+  const exitTitle = draft.exit_id ? nodeLabel(draft.exit_id) : "Выберите выход";
+
+  const isObsHealthy = (v) => v === "available" || v === "ok";
+  const renderEdgeNotice = (fromId, toId) => {
+    if (!fromId || !toId) return "";
+    const obs = findEdgeObs(fromId, toId);
+    if (!obs || obs.result === "unknown" || (obs.age_sec || 0) > 180) {
+      return `
+        <div class="tl-edge-warn stale">
+          <span>Нет данных об участке</span>
+          <button type="button" class="link-btn" onclick="recheckEdge('${esc(fromId)}','${esc(toId)}')">Проверить</button>
+        </div>`;
+    }
+    if (!isObsHealthy(obs.result)) {
+      return `
+        <div class="tl-edge-warn">
+          <span>Нет связи · ${esc(nodeLabel(fromId))} → ${esc(nodeLabel(toId))}</span>
+          <button type="button" class="link-btn" onclick="recheckEdge('${esc(fromId)}','${esc(toId)}')">Повторить</button>
+        </div>`;
+    }
+    return "";
+  };
+
+  let middleRows = "";
+  let prevHop = draft.entry;
+
+  draft.relays.forEach((rid, idx) => {
+    const edgeWarn = renderEdgeNotice(prevHop, rid);
+    prevHop = rid;
+    middleRows += `
+      ${edgeWarn ? `<div class="tl-row"><div class="tl-rail"><div class="tl-line"></div></div><div style="padding:2px 0">${edgeWarn}</div></div>` : ""}
+      <div class="tl-row">
+        <div class="tl-rail">
+          <div class="tl-line"></div>
+          <div class="tl-dot"></div>
+          <div class="tl-line"></div>
+        </div>
+        <div class="tl-card-wrap">
+          <button type="button" class="tl-node-card" onclick="activeSheet={kind:'picker',target:'edit_relay',relayIdx:${idx}};render()">
+            <div>
+              <div class="tl-role">Транзит ${idx + 1}</div>
+              <div class="tl-node-name">${esc(nodeLabel(rid))}</div>
+            </div>
+            <span style="color:var(--muted)">${ICONS.chevDown}</span>
+          </button>
+        </div>
+      </div>`;
+  });
+
+  const beforeExitWarn = renderEdgeNotice(prevHop, draft.exit_id);
+
+  return `
+    <div class="topbar">
+      <h1 class="topbar-title">Редактор</h1>
+      <button type="button" class="icon-btn" title="Меню редактора" onclick="menuOpen=!menuOpen;render()">${ICONS.more}</button>
+      ${menuOpen ? `
+        <div class="menu-backdrop" onclick="menuOpen=false;render()"></div>
+        <div class="overflow-menu">
+          <button class="menu-item" onclick="startNewRouteDraft()"><span>Новый маршрут</span></button>
+          ${(st.routes || []).length > 0 ? `<button class="menu-item" onclick="menuOpen=false;activeSheet={kind:'open_route'};render()"><span>Открыть маршрут</span></button>` : ""}
+          ${draft.route_id ? `<button class="menu-item danger" onclick="menuOpen=false;deleteRouteById('${esc(draft.route_id)}','${esc(draft.name)}')"><span>Удалить маршрут</span></button>` : ""}
+        </div>` : ""}
+    </div>
+    ${renderStatusBanners(st)}
+
+    <div>
+      <label class="field-label">Название</label>
+      <input type="text" class="wt-input" value="${esc(draft.name)}" oninput="onManualDraftNameInput(this.value)" placeholder="Работа">
+    </div>
+
+    <div class="timeline">
+      <!-- Entry Selector -->
+      <div class="tl-row">
+        <div class="tl-rail">
+          <div class="tl-line hidden"></div>
+          <div class="tl-dot"></div>
+          <div class="tl-line"></div>
+        </div>
+        <div class="tl-card-wrap">
+          <button type="button" class="tl-node-card" onclick="activeSheet={kind:'picker',target:'entry'};render()">
+            <div>
+              <div class="tl-role">Вход</div>
+              <div class="tl-node-name ${draft.entry ? "" : "placeholder"}">${esc(entryTitle)}</div>
+            </div>
+            <span style="color:var(--muted)">${ICONS.chevDown}</span>
+          </button>
+        </div>
+      </div>
+
+      ${middleRows}
+
+      <!-- Add Node Immediately Before Exit -->
+      <div class="tl-row">
+        <div class="tl-rail">
+          <div class="tl-line"></div>
+          <div class="tl-plus-circle">+</div>
+          <div class="tl-line"></div>
+        </div>
+        <div class="tl-card-wrap" style="display:flex;align-items:center">
+          <button type="button" class="tl-add-btn" onclick="activeSheet={kind:'picker',target:'add_relay'};render()">
+            <span>Добавить ноду</span>
+          </button>
+        </div>
+      </div>
+
+      ${beforeExitWarn ? `<div class="tl-row"><div class="tl-rail"><div class="tl-line"></div></div><div style="padding:2px 0">${beforeExitWarn}</div></div>` : ""}
+
+      <!-- Exit Selector -->
+      <div class="tl-row">
+        <div class="tl-rail">
+          <div class="tl-line"></div>
+          <div class="tl-dot exit"></div>
+          <div class="tl-line hidden"></div>
+        </div>
+        <div class="tl-card-wrap">
+          <button type="button" class="tl-node-card" onclick="activeSheet={kind:'picker',target:'exit'};render()">
+            <div>
+              <div class="tl-role">Выход</div>
+              <div class="tl-node-name ${draft.exit_id ? "" : "placeholder"}">${esc(exitTitle)}</div>
+            </div>
+            <span style="color:var(--muted)">${ICONS.chevDown}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div style="color:var(--faint);font-size:13px;margin:10px 0 24px 44px">
+      Нажмите на выбранную ноду, чтобы заменить или изменить порядок
+    </div>
+
+    <button type="button" class="pill-btn" onclick="requestSaveDraft()">Сохранить</button>`;
+}
+
+// 4. Owner Network Management Screen (1:1 Android ui-06-owner-network.png, STRICTLY is_owner only!)
+function renderOwnerNetworkScreen(st) {
+  if (!st.is_owner || !st.owner) return "";
+  const ow = st.owner;
+  const pendingCount = (ow.pending_enrollments || []).length;
+
+  return `
+    <div class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn" onclick="setTab('routes')" title="Назад">${ICONS.back}</button>
+        <h1 class="topbar-title sub">Управление сетью</h1>
+      </div>
+    </div>
+    ${renderStatusBanners(st)}
+
+    <div class="section-label">Сеть</div>
+    <div class="panel">
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'nodes'};render()">
+        <span class="row-icon">${ICONS.nodes}</span>
+        <span class="row-body">Ноды</span>
+        <span class="row-trail"><span>${(st.nodes || []).length}</span>${ICONS.chevRight}</span>
+      </button>
+      <div class="divider"></div>
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'cluster'};render()">
+        <span class="row-icon">${ICONS.pulse}</span>
+        <span class="row-body">Состояние сети</span>
+        <span class="row-trail">
+          <span style="color:${ow.has_quorum ? "var(--mint)" : "var(--coral)"};font-size:13px">${ow.has_quorum ? "Кворум" : "Нет кворума"}</span>
+          ${ICONS.chevRight}
+        </span>
+      </button>
+    </div>
+
+    <div class="section-label">Доступ</div>
+    <div class="panel">
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'users'};render()">
+        <span class="row-icon">${ICONS.users}</span>
+        <span class="row-body">Пользователи и устройства</span>
+        <span class="row-trail"><span>${(ow.users || []).filter(u => u.user_id !== st.user_id).length}</span>${ICONS.chevRight}</span>
+      </button>
+      <div class="divider"></div>
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'invites'};render()">
+        <span class="row-icon">${ICONS.invite}</span>
+        <span class="row-body">Приглашения и заявки</span>
+        <span class="row-trail">
+          ${pendingCount > 0 ? `<span class="count-pill amber">${pendingCount}</span>` : ""}
+          ${ICONS.chevRight}
+        </span>
+      </button>
+    </div>
+
+    <div class="section-label">Дополнительно</div>
+    <div class="panel">
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'grants'};render()">
+        <span class="row-icon">${ICONS.shield}</span>
+        <span class="row-body">Права доступа</span>
+        <span class="row-trail">${ICONS.chevRight}</span>
+      </button>
+      <div class="divider"></div>
+      <button type="button" class="list-row" onclick="activeSheet={kind:'owner',section:'diag'};render()">
+        <span class="row-icon">${ICONS.info}</span>
+        <span class="row-body">Диагностика</span>
+        <span class="row-trail">${ICONS.chevRight}</span>
+      </button>
+    </div>`;
+}
+
+async function createSelfDeviceInvite(deviceId = "") {
+  try {
+    const res = await api("/api/device/invite", { ttl_sec: 900, device_id: deviceId || "" });
+    selfInviteURI = res.invite_uri || "";
+    selfInviteQR = res.qr_svg || "";
+    if (deviceId) showToast(`Создан QR-код для переподключения «${deviceId}»`);
+    render();
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function deleteRevokedDevice(deviceId) {
+  if (!deviceId) return;
+  if (!confirm(`Удалить отозванное устройство «${deviceId}» из списка?`)) return;
+  try {
+    await api("/api/device/delete", { device_id: deviceId });
+    showToast("Устройство удалено из списка");
+    await refreshState(true);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function reconnectUserDevice(userId, deviceId) {
+  try {
+    const res = await api("/api/owner/invite/create", {
+      user_id: userId,
+      device_id: deviceId,
+      kind: "device",
+      ttl_sec: Number(inviteTTL) || 900
+    });
+    createdInviteURI = res.invite_uri || "";
+    createdInviteQR = res.qr_svg || "";
+    inviteUser = userId;
+    inviteKind = "device";
+    activeSheet = { kind: "owner", section: "invites" };
+    render();
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function renderMyDevicesScreen(st) {
+  const myDevs = st.own_devices || [];
+  const activeDevs = myDevs.filter(d => d.state === "active");
+  const revokedDevs = myDevs.filter(d => d.state !== "active");
+  const ownPending = (st.owner?.pending_enrollments || []).filter(pe => pe.kind === "device" && pe.target_user_id === st.user_id);
+
+  return `
+    <div class="topbar">
+      <h1 class="topbar-title">Устройства</h1>
+      <button type="button" class="icon-btn" title="Меню" onclick="menuOpen=!menuOpen;render()">${ICONS.more}</button>
+      ${menuOpen ? `
+        <div class="menu-backdrop" onclick="menuOpen=false;render()"></div>
+        <div class="overflow-menu">
+          ${st.is_owner ? `<button class="menu-item" onclick="setTab('network')"><span>Управление сетью</span></button>` : ""}
+          <button class="menu-item" onclick="setTab('device')"><span>Устройство</span></button>
+          <button class="menu-item" onclick="menuOpen=false;refreshState(true)"><span>Обновить</span></button>
+        </div>` : ""}
+    </div>
+    ${renderStatusBanners(st)}
+
+    <button type="button" class="pill-btn tonal" style="margin-bottom:16px" onclick="createSelfDeviceInvite()">+ Добавить моё устройство (QR-код)</button>
+
+    ${selfInviteURI ? `
+      <div class="panel-padded" style="text-align:center">
+        ${selfInviteQR ? `<div style="display:inline-block;background:#FFFFFF;padding:10px;border-radius:16px;line-height:0;margin-bottom:10px">${selfInviteQR}</div>` : ""}
+        <div style="color:var(--muted);font-size:13px;margin-bottom:12px">
+          ${st.is_owner ? "Отсканируйте QR-код на новом устройстве, затем нажмите «Одобрить» ниже." : "Отсканируйте QR-код на новом устройстве — заявка поступит владельцу сети на одобрение."}
+        </div>
+        <textarea class="wt-textarea inset selectable" readonly style="margin-bottom:10px">${esc(selfInviteURI)}</textarea>
+        <div style="display:flex;gap:8px;justify-content:center">
+          <button class="pill-btn tonal btn-sm" onclick="navigator.clipboard?.writeText(selfInviteURI);showToast('Код приглашения скопирован')">Скопировать код</button>
+          <button class="pill-btn secondary btn-sm" onclick="selfInviteURI='';selfInviteQR='';render()">Скрыть</button>
+        </div>
+      </div>` : ""}
+
+    ${st.is_owner && ownPending.length > 0 ? `
+      <div class="section-label">Мои заявки на одобрение (${ownPending.length})</div>
+      <div class="panel">
+        ${ownPending.map((pe, i) => `
+          ${i > 0 ? `<div class="divider"></div>` : ""}
+          <div style="padding:14px 16px">
+            <div style="font-weight:600;margin-bottom:4px">${esc(pe.applicant_id)}</div>
+            <div class="fp-box selectable" style="margin:8px 0 12px">${esc(pe.public_key_fingerprint)}</div>
+            <button class="pill-btn btn-sm" onclick="ownerApproveCSR('${esc(pe.enrollment_id)}','${esc(pe.public_key_fingerprint)}')">Подписать и одобрить</button>
+          </div>`).join("")}
+      </div>` : ""}
+
+    <div class="section-label">Мои устройства (${activeDevs.length})</div>
+    <div class="panel">
+      ${activeDevs.map((d, i) => `
+        ${i > 0 ? `<div class="divider"></div>` : ""}
+        <div class="route-item" style="min-height:54px">
+          <div style="flex:1;min-width:0">
+            <div class="mono" style="font-weight:600">${esc(d.device_id)} ${d.device_id === st.device_id ? `<span style="color:var(--mint);font-size:12px">(это устройство)</span>` : ""}</div>
+            <div class="route-sub" style="color:var(--muted)">Активно</div>
+          </div>
+          ${st.is_owner && d.device_id !== st.device_id ? `<button class="pill-btn danger btn-sm" onclick="ownerRevokeDevice('${esc(d.device_id)}')">Отозвать</button>` : ""}
+        </div>`).join("") || `<div class="kv-row"><span class="kv-key">Нет активных устройств</span></div>`}
+    </div>
+
+    ${revokedDevs.length > 0 ? `
+      <div class="section-label">Отозванные устройства (${revokedDevs.length})</div>
+      <div class="panel">
+        ${revokedDevs.map((d, i) => `
+          ${i > 0 ? `<div class="divider"></div>` : ""}
+          <div class="route-item" style="min-height:54px;gap:8px">
+            <div style="flex:1;min-width:0">
+              <div class="mono" style="font-weight:600;color:var(--muted)">${esc(d.device_id)}</div>
+              <div class="route-sub" style="color:var(--coral)">Доступ отозван</div>
+            </div>
+            <button class="pill-btn tonal btn-sm" onclick="createSelfDeviceInvite('${esc(d.device_id)}')">Переподключить</button>
+            <button class="pill-btn danger btn-sm" onclick="deleteRevokedDevice('${esc(d.device_id)}')">Удалить</button>
+          </div>`).join("")}
+      </div>` : ""}`;
+}
+
+// 5. Device & Service Profile Screen (⋮ → Устройство / Tray → Настройки)
+function renderDeviceScreen(st) {
+  return `
+    <div class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn" onclick="setTab('routes')" title="Назад">${ICONS.back}</button>
+        <h1 class="topbar-title sub">Устройство</h1>
+      </div>
+    </div>
+    ${renderStatusBanners(st)}
+
+    <div class="section-label">Профиль</div>
+    <div class="panel">
+      <div class="kv-row"><span class="kv-key">Сеть</span><span class="kv-val mono">${esc(st.network_id || "—")}</span></div>
+      <div class="divider"></div>
+      <div class="kv-row"><span class="kv-key">Пользователь</span><span class="kv-val">${esc(st.user_id || "—")}</span></div>
+      <div class="divider"></div>
+      <div class="kv-row"><span class="kv-key">Роль</span><span class="kv-val">${st.is_owner ? "Владелец сети" : "Пользователь"}</span></div>
+      <div class="divider"></div>
+      <div class="kv-row"><span class="kv-key">Устройство</span><span class="kv-val mono">${esc(st.device_id || "—")}</span></div>
+    </div>
+
+    <div class="section-label">Служба на компьютере</div>
+    <div class="panel">
+      <div class="kv-row">
+        <span class="kv-key">Режим службы</span>
+        <span class="kv-val">${st.service_mode === "system" ? "Системная (при старте ОС)" : "Пользовательская (SOCKS5)"}</span>
+      </div>
+      <div class="divider"></div>
+      <div class="kv-row">
+        <span class="kv-key">Основной VPN ОС</span>
+        <span class="kv-val" style="color:${st.can_system_vpn ? "var(--mint)" : "var(--muted)"}">${st.can_system_vpn ? "Доступен" : "Только SOCKS5 в текущем режиме"}</span>
+      </div>
+      <div class="divider"></div>
+      <div class="kv-row"><span class="kv-key">Канал IPC</span><span class="kv-val mono" style="font-size:12px">${esc(st.ipc_endpoint)}</span></div>
+    </div>
+
+    <div class="section-label">Точка входа управления</div>
+    <div class="panel-padded">
+      <input type="text" id="ctrl-ep-input" class="wt-input inset mono" value="${esc(st.control_endpoint || "")}" placeholder="198.51.100.10:7443" style="margin-bottom:12px;font-size:14px">
+      <button type="button" class="pill-btn tonal" onclick="saveControlEndpoint()">Сохранить адрес</button>
+    </div>`;
+}
+
+// --- Bottom Sheets Rendering ---
+
+function renderRouteBottomSheet(st) {
+  const r = (st.routes || []).find(x => x.route_id === activeSheet.routeId);
+  if (!r) return "";
+
+  const isSys = r.mode === "system" && r.vpn_state !== "off";
+  const isSocks = r.mode === "socks5" && r.vpn_state !== "off";
+  const isActive = isSys || isSocks;
+  const isBusy = Boolean(busyRoutes[r.route_id]);
+  const sport = defaultSocksPort(r);
+  const hasUpdate = Boolean(isActive && r.pinned_revision && r.active_revision > r.pinned_revision);
+
+  // Sub-sheet: Route Check (Проверить маршрут)
+  if (activeSheet.sub === "diag") {
+    return `
+      <div class="sheet-overlay" onclick="activeSheet=null;render()">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-handle"></div>
+          <div class="sheet-header">
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="icon-btn" onclick="activeSheet.sub=null;render()">${ICONS.back}</button>
+              <h2 class="sheet-title">Проверка маршрута</h2>
+            </div>
+            <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+          </div>
+          ${diagLoading ? `<div class="panel-padded" style="color:var(--muted)">Проверяем переходы и сквозной туннель AmneziaWG…</div>` : (diagResult ? `
+            <div class="panel-padded" style="margin-top:10px">
+              <div class="tl-role">Сквозной туннель AmneziaWG</div>
+              <div style="font-weight:600;color:${(diagResult.awg_result === "available" || diagResult.awg_result === "ok") ? "var(--mint)" : "var(--amber)"};margin-top:2px">
+                ${esc((diagResult.awg_result === "available" || diagResult.awg_result === "ok") ? "Доступен" : diagResult.awg_result)} ${diagResult.awg_detail ? "· " + esc(diagResult.awg_detail) : ""}
+              </div>
+            </div>
+            <div class="panel">
+              ${(diagResult.hops || []).map((h, i) => {
+                const hopOk = h.udp_result === "available" || h.udp_result === "ok";
+                return `
+                ${i > 0 ? `<div class="divider"></div>` : ""}
+                <div class="kv-row">
+                  <span class="kv-key">${esc(nodeLabel(h.from))} → ${esc(nodeLabel(h.to))}</span>
+                  <span class="kv-val mono" style="color:${hopOk ? "var(--mint)" : "var(--coral)"}">
+                    ${esc(hopOk ? "Доступно" : h.udp_result)} · ${(h.udp_rtt_ms || h.control_rtt_ms || 0).toFixed(1)} мс
+                  </span>
+                </div>`;
+              }).join("") || `<div class="kv-row"><span class="kv-key">Прямое подключение к выходу</span></div>`}
+            </div>
+          ` : `<div class="panel-padded" style="color:var(--muted)">Нет результатов проверки</div>`)}
+        </div>
+      </div>`;
+  }
+
+  // Sub-sheet: Technical Details (Технические данные)
+  if (activeSheet.sub === "tech") {
+    return `
+      <div class="sheet-overlay" onclick="activeSheet=null;render()">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-handle"></div>
+          <div class="sheet-header">
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="icon-btn" onclick="activeSheet.sub=null;render()">${ICONS.back}</button>
+              <h2 class="sheet-title">Технические данные</h2>
+            </div>
+            <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+          </div>
+          <div class="panel" style="margin-top:10px">
+            <div class="kv-row"><span class="kv-key">ID маршрута</span><span class="kv-val mono selectable">${esc(r.route_id)}</span></div>
+            <div class="divider"></div>
+            <div class="kv-row"><span class="kv-key">Опубликованная версия</span><span class="kv-val mono">v${r.active_revision || r.latest_revision || 1}</span></div>
+            ${r.pinned_revision && r.pinned_revision !== r.active_revision ? `
+              <div class="divider"></div>
+              <div class="kv-row"><span class="kv-key">Активная в туннеле</span><span class="kv-val mono" style="color:var(--amber)">v${r.pinned_revision}</span></div>` : ""}
+            ${r.entry_endpoint ? `<div class="divider"></div><div class="kv-row"><span class="kv-key">Вход</span><span class="kv-val mono selectable">${esc(r.entry_endpoint)}</span></div>` : ""}
+            ${r.tunnel_address ? `<div class="divider"></div><div class="kv-row"><span class="kv-key">Адрес туннеля</span><span class="kv-val mono selectable">${esc(r.tunnel_address)}</span></div>` : ""}
+            ${r.dns_server ? `<div class="divider"></div><div class="kv-row"><span class="kv-key">DNS</span><span class="kv-val mono selectable">${esc(r.dns_server)}</span></div>` : ""}
+            ${isSocks ? `<div class="divider"></div><div class="kv-row"><span class="kv-key">Локальный SOCKS5</span><span class="kv-val mono selectable">127.0.0.1:${r.socks_port}</span></div>` : ""}
+            <div class="divider"></div>
+            <div class="kv-row"><span class="kv-key">Состояние управления</span><span class="kv-val mono">${esc(st.control_state || "ok")}</span></div>
+            ${r.last_error ? `<div class="divider"></div><div class="kv-row"><span class="kv-key">Последняя ошибка</span><span class="kv-val" style="color:var(--coral)">${esc(r.last_error)}</span></div>` : ""}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // Build vertical hop path (matching ui-02-route-info.png)
+  const hops = [];
+  const rels = r.relays || [];
+  if (rels.length === 0) {
+    hops.push({ id: r.exit_id, role: "Вход / Выход", isExit: true });
+  } else {
+    rels.forEach((id, i) => hops.push({ id, role: i === 0 ? "Вход" : "Транзит", isExit: false }));
+    hops.push({ id: r.exit_id, role: "Выход", isExit: true });
+  }
+
+  let statusLine = `<div class="sheet-status" style="color:var(--muted)">Отключено</div>`;
+  if (r.problem_edge && isActive) {
+    statusLine = `<div class="sheet-status" style="color:var(--coral)">Нет связи · ${esc(nodeLabel(r.problem_edge.source))} → ${esc(nodeLabel(r.problem_edge.destination))}</div>`;
+  } else if (r.vpn_state === "connected" && isSys) {
+    statusLine = `<div class="sheet-status" style="color:var(--mint)">${ICONS.check} <span>Подключено · Основной VPN</span></div>`;
+  } else if (r.vpn_state === "connected" && isSocks) {
+    statusLine = `<div class="sheet-status" style="color:var(--mint)">${ICONS.check} <span>Подключено · SOCKS5 127.0.0.1:${r.socks_port}</span></div>`;
+  } else if (isActive) {
+    statusLine = `<div class="sheet-status" style="color:var(--amber)">Подключение…</div>`;
+  }
+
+  return `
+    <div class="sheet-overlay" onclick="activeSheet=null;render()">
+      <div class="sheet" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h2 class="sheet-title">${esc(r.name || r.route_id)}</h2>
+          <button type="button" class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+        </div>
+        ${statusLine}
+
+        <div class="hop-path">
+          ${hops.map((h, i) => `
+            ${i > 0 ? `<div class="hop-conn"></div>` : ""}
+            <div class="hop-step">
+              <div class="hop-left">
+                <span class="hop-bullet ${h.isExit ? "exit" : ""}"></span>
+                <span style="font-size:16px;font-weight:600;color:${h.isExit ? "var(--accent)" : "var(--text)"}">${esc(nodeLabel(h.id))}</span>
+              </div>
+              <span style="font-size:13.5px;color:var(--muted)">${h.role}</span>
+            </div>`).join("")}
+        </div>
+
+        <!-- Desktop Connection Modes (Primary OS VPN + Local SOCKS5 + Autostart) -->
+        <div class="panel">
+          <div class="route-item" style="min-height:56px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">Назначить основным VPN</div>
+              <div class="route-sub">Выделять вверху списка и первым пунктом в меню трея</div>
+            </div>
+            ${renderSwitch(findPrimaryRoute(st)?.route_id === r.route_id, `setPrimaryRoute('${findPrimaryRoute(st)?.route_id === r.route_id ? "" : esc(r.route_id)}')`, {
+              mint: true,
+              busy: isBusy
+            })}
+          </div>
+          <div class="divider"></div>
+          <div class="route-item" style="min-height:56px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">Подключить весь трафик ОС</div>
+              <div class="route-sub">${st.can_system_vpn ? "Весь трафик операционной системы" : "Требуется системная служба"}</div>
+            </div>
+            ${renderSwitch(isSys, `toggleSystemModeInSheet('${esc(r.route_id)}')`, {
+              disabled: !st.can_system_vpn,
+              mint: true,
+              busy: isBusy
+            })}
+          </div>
+          <div class="divider"></div>
+          <div class="route-item" style="min-height:62px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">SOCKS5 прокси</div>
+              <div class="socks-port-box">
+                <span class="mono">127.0.0.1:</span>
+                <input id="sheet-socks-port" type="number" min="1024" max="65535" class="socks-port-input" value="${sport}"
+                       onchange="saveSocksPortInSheet('${esc(r.route_id)}', this.value)">
+                <button type="button" class="mini-copy" onclick="navigator.clipboard?.writeText('127.0.0.1:${sport}');showToast('Адрес SOCKS5 скопирован')">Копировать</button>
+              </div>
+            </div>
+            ${renderSwitch(isSocks, `toggleSocksModeInSheet('${esc(r.route_id)}')`, { busy: isBusy })}
+          </div>
+          <div class="divider"></div>
+          <div class="route-item" style="min-height:54px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">Автозапуск при старте ОС</div>
+              <div class="route-sub">${(r.autostart_mode || (isSys ? "system" : getPrefMode(r))) === "system" ? "Как основной VPN" : `Как SOCKS5 (:${sport})`}</div>
+            </div>
+            ${renderSwitch(Boolean(r.autostart), `toggleAutostartInSheet('${esc(r.route_id)}')`)}
+          </div>
+        </div>
+
+        <!-- Actions Card (1:1 Android ui-02-route-info.png) -->
+        <div class="panel" style="margin-bottom:0">
+          ${hasUpdate ? `
+            <button type="button" class="list-row" onclick="applyPublishedRevision('${esc(r.route_id)}')">
+              <span class="row-icon" style="color:var(--amber)">${ICONS.routeTab}</span>
+              <span class="row-body" style="color:var(--amber)">Применить изменения (v${r.active_revision})</span>
+              <span class="row-trail">${ICONS.chevRight}</span>
+            </button>
+            <div class="divider"></div>` : ""}
+
+          <button type="button" class="list-row" onclick="runRouteCheckInSheet('${esc(r.route_id)}')">
+            <span class="row-icon">${ICONS.pulse}</span>
+            <span class="row-body">Проверить маршрут</span>
+            <span class="row-trail">${ICONS.chevRight}</span>
+          </button>
+
+          ${(st.can_edit_routes || st.is_owner) ? `
+            <div class="divider"></div>
+            <button type="button" class="list-row" onclick='loadRouteIntoEditor(${JSON.stringify(r).replace(/'/g, "&#39;")})'>
+              <span class="row-icon">${ICONS.edit}</span>
+              <span class="row-body">Редактировать</span>
+              <span class="row-trail">${ICONS.chevRight}</span>
+            </button>` : ""}
+
+          <div class="divider"></div>
+          <button type="button" class="list-row" onclick="activeSheet.sub='tech';render()">
+            <span class="row-icon">${ICONS.info}</span>
+            <span class="row-body">Технические данные</span>
+            <span class="row-trail">${ICONS.chevRight}</span>
+          </button>
+
+          ${(st.can_edit_routes || st.is_owner) ? `
+            <div class="divider"></div>
+            <button type="button" class="list-row danger" onclick="deleteRouteById('${esc(r.route_id)}','${esc(r.name)}')">
+              <span class="row-icon">${ICONS.trash}</span>
+              <span class="row-body">Удалить маршрут</span>
+            </button>` : ""}
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderEditorSheet(st) {
+  const nodes = (st.nodes || []).filter(n => n.enabled);
+  const relays = nodes.filter(n => n.can_relay);
+  const exits = nodes.filter(n => n.can_exit);
+
+  if (activeSheet.kind === "open_route") {
+    return `
+      <div class="sheet-overlay" onclick="activeSheet=null;render()">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-handle"></div>
+          <div class="sheet-header">
+            <h2 class="sheet-title">Открыть маршрут</h2>
+            <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+          </div>
+          <div class="panel" style="margin-top:10px;margin-bottom:0">
+            ${(st.routes || []).map((r, i) => `
+              ${i > 0 ? `<div class="divider"></div>` : ""}
+              <button type="button" class="list-row" onclick='loadRouteIntoEditor(${JSON.stringify(r).replace(/'/g, "&#39;")})'>
+                <span class="row-body">${esc(r.name || r.route_id)}</span>
+                <span class="row-trail">${ICONS.chevRight}</span>
+              </button>`).join("")}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  if (activeSheet.kind === "apply_active") {
+    const s = activeSheet;
+    return `
+      <div class="sheet-overlay" onclick="activeSheet=null;render()">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-handle"></div>
+          <h2 class="sheet-title" style="margin-bottom:8px">Применить изменения к текущему подключению?</h2>
+          <p style="color:var(--muted);margin:0 0 18px;font-size:14.5px">
+            Маршрут сейчас активен. Вы можете переключить его сразу или оставить текущий путь и применить позже из панели ⓘ.
+          </p>
+          <div style="display:flex;gap:10px">
+            <button type="button" class="pill-btn secondary" onclick='commitSaveDraft(${JSON.stringify(s.routeId)},${JSON.stringify(s.name)},${JSON.stringify(s.relays)},${JSON.stringify(s.exitId)},false)'>Позже</button>
+            <button type="button" class="pill-btn" onclick='commitSaveDraft(${JSON.stringify(s.routeId)},${JSON.stringify(s.name)},${JSON.stringify(s.relays)},${JSON.stringify(s.exitId)},true)'>Применить</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // Node Picker / Relay Actions Sheet
+  const t = activeSheet.target;
+  if (t === "edit_relay") {
+    const idx = activeSheet.relayIdx;
+    const currentId = draft.relays[idx];
+    const used = new Set([draft.entry, ...draft.relays, draft.exit_id].filter(Boolean));
+    const replacements = relays.filter(n => !used.has(n.node_id));
+    const canUp = idx > 0 || Boolean(draft.entry);
+    const canDown = idx < draft.relays.length - 1;
+
+    return `
+      <div class="sheet-overlay" onclick="activeSheet=null;render()">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-handle"></div>
+          <div class="sheet-header">
+            <h2 class="sheet-title">${esc(nodeLabel(currentId))}</h2>
+            <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+          </div>
+          <div class="panel" style="margin-top:10px">
+            ${canUp ? `<button type="button" class="list-row" onclick="moveIntermediateRelay(${idx},-1)"><span class="row-body">Выше по маршруту</span></button><div class="divider"></div>` : ""}
+            ${canDown ? `<button type="button" class="list-row" onclick="moveIntermediateRelay(${idx},1)"><span class="row-body">Ниже по маршруту</span></button><div class="divider"></div>` : ""}
+            <button type="button" class="list-row danger" onclick="removeIntermediateRelay(${idx})">
+              <span class="row-icon">${ICONS.trash}</span>
+              <span class="row-body">Убрать из маршрута</span>
+            </button>
+          </div>
+          ${replacements.length > 0 ? `
+            <div class="section-label">Заменить на другую ноду</div>
+            <div class="panel" style="margin-bottom:0">
+              ${replacements.map((n, i) => `
+                ${i > 0 ? `<div class="divider"></div>` : ""}
+                <button type="button" class="list-row" onclick="pickDraftNode('replace_relay','${esc(n.node_id)}',${idx})">
+                  <span class="row-body">${esc(n.label || n.node_id)}</span>
+                </button>`).join("")}
+            </div>` : ""}
+        </div>
+      </div>`;
+  }
+
+  let title = "Выберите ноду";
+  let options = [];
+  if (t === "entry") {
+    title = "Входная нода";
+    const blocked = new Set([...draft.relays, draft.exit_id].filter(Boolean));
+    options = relays.filter(n => !blocked.has(n.node_id));
+  } else if (t === "add_relay") {
+    title = "Добавить ноду перед выходом";
+    const used = new Set([draft.entry, ...draft.relays, draft.exit_id].filter(Boolean));
+    options = relays.filter(n => !used.has(n.node_id));
+  } else if (t === "exit") {
+    title = "Выходная нода";
+    const blocked = new Set([draft.entry, ...draft.relays].filter(Boolean));
+    options = exits.filter(n => !blocked.has(n.node_id));
+  }
+
+  return `
+    <div class="sheet-overlay" onclick="activeSheet=null;render()">
+      <div class="sheet" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h2 class="sheet-title">${title}</h2>
+          <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+        </div>
+        <div class="panel" style="margin-top:10px;margin-bottom:0">
+          ${t === "entry" && draft.relays.length === 0 ? `
+            <button type="button" class="list-row" onclick="pickDraftNode('entry','')">
+              <div class="row-body">
+                <div>Прямой вход на выход</div>
+                <div class="row-sub">Без промежуточного релея (1 нода)</div>
+              </div>
+              ${!draft.entry ? `<span style="color:var(--accent)">${ICONS.check}</span>` : ""}
+            </button>
+            ${options.length > 0 ? `<div class="divider"></div>` : ""}` : ""}
+          ${options.length === 0 ? `<div class="kv-row"><span class="kv-key">Нет доступных свободных нод</span></div>` : options.map((n, i) => {
+            let prevId = "";
+            let nextId = "";
+            if (t === "add_relay") {
+              prevId = draft.relays.length > 0 ? draft.relays[draft.relays.length - 1] : draft.entry;
+              nextId = draft.exit_id;
+            }
+            const o1 = prevId ? findEdgeObs(prevId, n.node_id) : null;
+            const o2 = nextId ? findEdgeObs(n.node_id, nextId) : null;
+            let hint = "";
+            const isOk = (v) => v === "available" || v === "ok";
+            if ((o1 && !isOk(o1.result)) || (o2 && !isOk(o2.result))) hint = "Нет связи на участке";
+            else if (o1 && o2) hint = `${(o1.rtt_ms + o2.rtt_ms).toFixed(0)} мс суммарно`;
+
+            return `
+              ${i > 0 ? `<div class="divider"></div>` : ""}
+              <button type="button" class="list-row" onclick="pickDraftNode('${t}','${esc(n.node_id)}')">
+                <div class="row-body">
+                  <div>${esc(n.label || n.node_id)}</div>
+                  ${hint ? `<div class="row-sub" style="color:${hint.startsWith("Нет") ? "var(--coral)" : "var(--muted)"}">${esc(hint)}</div>` : ""}
+                </div>
+              </button>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>`;
+}
+
+// Owner Drill-down Sheets (strictly is_owner === true)
+function renderOwnerSheet(st) {
+  if (!st.is_owner || !st.owner) return "";
+  const ow = st.owner;
+  const sec = activeSheet.section;
+  let title = "";
+  let body = "";
+
+  if (sec === "nodes") {
+    title = "Ноды";
+    body = `<div class="panel" style="margin-bottom:0">` + (st.nodes || []).map((n, i) => `
+      ${i > 0 ? `<div class="divider"></div>` : ""}
+      <div style="padding:14px 16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div>
+            <div style="font-weight:600;font-size:15.5px">${esc(n.label || n.node_id)} <span class="mono" style="color:var(--muted);font-weight:400;font-size:12.5px">(${esc(n.node_id)})</span></div>
+            <div class="route-sub">${[n.can_controller ? "Управление" : "", n.can_relay ? "Релей" : "", n.can_exit ? "Выход" : ""].filter(Boolean).join(" · ")} · ${n.enabled ? "В работе" : "Drain"}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="pill-btn secondary btn-sm" onclick="ownerToggleNode('${esc(n.node_id)}',${!n.enabled})">${n.enabled ? "Drain" : "Включить"}</button>
+            <button class="pill-btn danger btn-sm" onclick="ownerRemoveNode('${esc(n.node_id)}',${ow.voter_count})">Удалить</button>
+          </div>
+        </div>
+      </div>`).join("") + `</div>`;
+  } else if (sec === "cluster") {
+    title = "Состояние сети";
+    body = `
+      <div class="panel">
+        <div class="kv-row"><span class="kv-key">Кворум Raft</span><span class="kv-val" style="color:${ow.has_quorum ? "var(--mint)" : "var(--coral)"}">${ow.has_quorum ? "Есть" : "Потерян"} (${ow.quorum_size} из ${ow.voter_count})</span></div>
+        <div class="divider"></div>
+        <div class="kv-row"><span class="kv-key">Лидер управления</span><span class="kv-val mono">${esc(ow.leader_id || "—")}</span></div>
+        <div class="divider"></div>
+        <div class="kv-row"><span class="kv-key">Подписант CA на устройстве</span><span class="kv-val" style="color:${ow.has_local_ca ? "var(--mint)" : "var(--amber)"}">${ow.has_local_ca ? "Активен" : "Не загружен"}</span></div>
+      </div>
+      ${!ow.has_local_ca ? `
+        <div class="section-label">Импорт резервной копии ключа CA</div>
+        <div class="panel-padded" style="margin-bottom:0">
+          <textarea id="ca-import-text" class="wt-textarea inset" placeholder="{ ... } или PKCS#8 PEM ключ CA" style="margin-bottom:10px"></textarea>
+          <input id="ca-import-pass" type="password" class="wt-input inset" placeholder="Пароль резервной копии (если зашифрована)" style="margin-bottom:12px">
+          <button class="pill-btn" onclick="ownerImportCA()">Загрузить ключ CA</button>
+        </div>` : ""}`;
+  } else if (sec === "devices") {
+    title = "Устройства";
+    body = `
+      <div class="panel">
+        ${(ow.devices || []).map((d, i) => `
+          ${i > 0 ? `<div class="divider"></div>` : ""}
+          <div class="route-item" style="min-height:54px">
+            <div style="flex:1;min-width:0">
+              <div class="mono" style="font-weight:600">${esc(d.device_id)} ${d.device_id === st.device_id ? `<span style="color:var(--mint);font-size:12px">(это устройство)</span>` : ""}</div>
+              <div class="route-sub">${esc(d.user_id)} · ${d.state === "active" ? "Активно" : esc(d.state)}</div>
+            </div>
+            ${d.state === "active" && d.device_id !== st.device_id ? `<button class="pill-btn danger btn-sm" onclick="ownerRevokeDevice('${esc(d.device_id)}')">Отозвать</button>` : ""}
+          </div>`).join("") || `<div class="kv-row"><span class="kv-key">Нет устройств</span></div>`}
+      </div>
+      <button class="pill-btn tonal" onclick="activeSheet={kind:'owner',section:'invites'};render()">Создать приглашение</button>`;
+  } else if (sec === "users") {
+    title = "Пользователи и устройства";
+    const otherUsers = (ow.users || []).filter(u => u.user_id !== st.user_id);
+    const otherPending = (ow.pending_enrollments || []).filter(pe => pe.target_user_id !== st.user_id);
+    const allDevs = ow.devices || [];
+    body = `
+      ${otherPending.length > 0 ? `
+        <div class="section-label">Заявки на одобрение (${otherPending.length})</div>
+        <div class="panel">
+          ${otherPending.map((pe, i) => `
+            ${i > 0 ? `<div class="divider"></div>` : ""}
+            <div style="padding:14px 16px">
+              <div style="font-weight:600;margin-bottom:4px">${esc(pe.applicant_id)} <span style="color:var(--muted);font-weight:400">(${esc(pe.target_user_id)})</span></div>
+              <div class="fp-box selectable" style="margin:8px 0 12px">${esc(pe.public_key_fingerprint)}</div>
+              <button class="pill-btn btn-sm" onclick="ownerApproveCSR('${esc(pe.enrollment_id)}','${esc(pe.public_key_fingerprint)}')">Подписать и одобрить</button>
+            </div>`).join("")}
+        </div>` : ""}
+
+      ${otherUsers.length === 0
+        ? `<div class="panel-padded" style="color:var(--muted)">Других пользователей пока нет. Свои устройства управляются на вкладке «Устройства».</div>`
+        : otherUsers.map(u => {
+            const uDevs = allDevs.filter(d => d.user_id === u.user_id);
+            const uActive = uDevs.filter(d => d.state === "active");
+            const uRevoked = uDevs.filter(d => d.state !== "active");
+            return `
+              <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
+                <span>${esc(u.user_id)} · ${u.role === "owner" ? "Владелец" : "Пользователь"}</span>
+                <button class="link-btn" onclick="inviteKind='device';inviteUser='${esc(u.user_id)}';ownerCreateInvite();activeSheet={kind:'owner',section:'invites'};render()">+ Пригласить</button>
+              </div>
+              <div class="panel">
+                ${uActive.length === 0 ? `<div class="kv-row"><span class="kv-key">Нет активных устройств</span></div>` : uActive.map((d, idx) => `
+                  ${idx > 0 ? `<div class="divider"></div>` : ""}
+                  <div class="route-item" style="min-height:52px">
+                    <div style="flex:1;min-width:0">
+                      <div class="mono" style="font-weight:600">${esc(d.device_id)}</div>
+                      <div class="route-sub">Активно</div>
+                    </div>
+                    <button class="pill-btn danger btn-sm" onclick="ownerRevokeDevice('${esc(d.device_id)}')">Отозвать</button>
+                  </div>`).join("")}
+              </div>
+              ${uRevoked.length > 0 ? `
+                <div class="section-label" style="margin-top:4px">Отозванные · ${esc(u.user_id)} (${uRevoked.length})</div>
+                <div class="panel">
+                  ${uRevoked.map((d, idx) => `
+                    ${idx > 0 ? `<div class="divider"></div>` : ""}
+                    <div class="route-item" style="min-height:52px;gap:8px">
+                      <div style="flex:1;min-width:0">
+                        <div class="mono" style="font-weight:600;color:var(--muted)">${esc(d.device_id)}</div>
+                        <div class="route-sub" style="color:var(--coral)">Доступ отозван</div>
+                      </div>
+                      <button class="pill-btn tonal btn-sm" onclick="reconnectUserDevice('${esc(u.user_id)}','${esc(d.device_id)}')">Переподключить</button>
+                      <button class="pill-btn danger btn-sm" onclick="deleteRevokedDevice('${esc(d.device_id)}')">Удалить</button>
+                    </div>`).join("")}
+                </div>` : ""}`;
+          }).join("")}
+
+      <div class="section-label">Добавить пользователя</div>
+      <div class="panel-padded" style="margin-bottom:0">
+        <input id="new-user-id" type="text" class="wt-input inset" placeholder="user-1" style="margin-bottom:10px">
+        <select id="new-user-role" class="wt-select inset" style="margin-bottom:12px">
+          <option value="user">Пользователь</option>
+          <option value="owner">Владелец</option>
+        </select>
+        <button class="pill-btn tonal" onclick="ownerCreateUser()">Добавить</button>
+      </div>`;
+  } else if (sec === "invites") {
+    title = "Приглашения";
+    const pend = ow.pending_enrollments || [];
+    body = `
+      ${pend.length > 0 ? `
+        <div class="section-label">Ожидают одобрения (${pend.length})</div>
+        <div class="panel">
+          ${pend.map((pe, i) => `
+            ${i > 0 ? `<div class="divider"></div>` : ""}
+            <div style="padding:14px 16px">
+              <div style="font-weight:600;margin-bottom:4px">${esc(pe.applicant_id)} <span style="color:var(--muted);font-weight:400">(${esc(pe.kind)} → ${esc(pe.target_user_id)})</span></div>
+              <div class="fp-box selectable" style="margin:8px 0 12px">${esc(pe.public_key_fingerprint)}</div>
+              <button class="pill-btn btn-sm" onclick="ownerApproveCSR('${esc(pe.enrollment_id)}','${esc(pe.public_key_fingerprint)}')">Подписать и одобрить</button>
+            </div>`).join("")}
+        </div>` : ""}
+
+      <div class="section-label">Новое приглашение</div>
+      <div class="panel-padded" style="margin-bottom:${createdInviteURI ? "14px" : "0"}">
+        <label class="field-label">Назначение</label>
+        <select class="wt-select inset" style="margin-bottom:10px" onchange="inviteKind=this.value">
+          <option value="device" ${inviteKind === "device" ? "selected" : ""}>Устройство (телефон или компьютер)</option>
+          <option value="node" ${inviteKind === "node" ? "selected" : ""}>Серверная нода</option>
+        </select>
+        <label class="field-label">Пользователь</label>
+        <input type="text" class="wt-input inset" value="${esc(inviteUser)}" oninput="inviteUser=this.value" placeholder="owner" style="margin-bottom:10px">
+        <label class="field-label">Срок действия (сек)</label>
+        <input type="number" class="wt-input inset" value="${inviteTTL}" oninput="inviteTTL=this.value" style="margin-bottom:14px">
+        <button class="pill-btn" onclick="ownerCreateInvite()">Создать код и QR</button>
+      </div>
+
+      ${createdInviteURI ? `
+        <div class="panel-padded" style="text-align:center;margin-bottom:0">
+          ${createdInviteQR ? `<div style="display:inline-block;background:#FFFFFF;padding:10px;border-radius:16px;line-height:0;margin-bottom:10px">${createdInviteQR}</div>
+          <div style="color:var(--muted);font-size:13px;margin-bottom:12px">Отсканируйте QR-код камерой в WireTire на Android</div>` : ""}
+          <textarea class="wt-textarea inset selectable" readonly style="margin-bottom:10px">${esc(createdInviteURI)}</textarea>
+          <button class="pill-btn tonal btn-sm" onclick="navigator.clipboard?.writeText(createdInviteURI);showToast('Код приглашения скопирован')">Скопировать код</button>
+        </div>` : ""}`;
+  } else if (sec === "grants") {
+    title = "Права доступа";
+    const nonOwners = (ow.users || []).filter(u => u.role !== "owner");
+    body = nonOwners.length === 0
+      ? `<div class="panel-padded" style="color:var(--muted);margin-bottom:0">Добавьте обычного пользователя в разделе «Пользователи», чтобы назначать ему отдельные маршруты.</div>`
+      : nonOwners.map(u => `
+          <div class="section-label">${esc(u.user_id)}</div>
+          <div class="panel">
+            ${(st.routes || []).map((r, i) => {
+              const has = (ow.grants || []).some(g => g.principal_id === u.user_id && g.route_id === r.route_id);
+              return `
+                ${i > 0 ? `<div class="divider"></div>` : ""}
+                <div class="route-item" style="min-height:52px">
+                  <span style="flex:1">${esc(r.name || r.route_id)}</span>
+                  ${renderSwitch(has, `ownerSetGrant('${esc(u.user_id)}','${esc(r.route_id)}',${!has})`)}
+                </div>`;
+            }).join("") || `<div class="kv-row"><span class="kv-key">Маршрутов пока нет</span></div>`}
+          </div>`).join("");
+  } else if (sec === "diag") {
+    title = "Диагностика участков";
+    const obs = (st.observations || []).filter(o => o.channel === "udp");
+    body = `
+      <div class="panel" style="margin-bottom:0">
+        ${obs.length === 0 ? `<div class="kv-row"><span class="kv-key">Нет наблюдений между нодами</span></div>` : obs.map((o, i) => `
+          ${i > 0 ? `<div class="divider"></div>` : ""}
+          <div class="kv-row">
+            <span class="kv-key">${esc(nodeLabel(o.source))} → ${esc(nodeLabel(o.destination))}</span>
+            <span class="kv-val mono" style="color:${(o.result === "available" || o.result === "ok") ? "var(--mint)" : "var(--coral)"}">${esc((o.result === "available" || o.result === "ok") ? "Доступно" : o.result)} · ${(o.rtt_ms || 0).toFixed(1)} мс</span>
+          </div>`).join("")}
+      </div>`;
+  }
+
+  return `
+    <div class="sheet-overlay" onclick="activeSheet=null;render()">
+      <div class="sheet" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header" style="margin-bottom:12px">
+          <h2 class="sheet-title">${title}</h2>
+          <button class="icon-btn muted-icon" onclick="activeSheet=null;render()">${ICONS.close}</button>
+        </div>
+        ${body}
+      </div>
+    </div>`;
+}
+
+function render() {
+  const root = document.getElementById("app");
+  if (!appState) {
+    root.innerHTML = `<div class="screen-wrap" style="padding-top:48px;text-align:center;color:var(--muted)">Подключение к службе WireTire…</div>`;
+    return;
+  }
+  const st = appState;
+  if (!st.enrolled) {
+    root.innerHTML = renderEnrollmentScreen(st);
+    return;
+  }
+
+  let screenHTML = "";
+  if (activeTab === "editor" && (st.can_edit_routes || st.is_owner)) {
+    screenHTML = renderEditorScreen(st);
+  } else if (activeTab === "mydevices") {
+    screenHTML = renderMyDevicesScreen(st);
+  } else if (activeTab === "network" && st.is_owner) {
+    screenHTML = renderOwnerNetworkScreen(st);
+  } else if (activeTab === "device") {
+    screenHTML = renderDeviceScreen(st);
+  } else {
+    screenHTML = renderRoutesScreen(st);
+  }
+
+  const showBottomNav = (activeTab === "routes" || activeTab === "editor" || activeTab === "mydevices");
+  const canEdit = Boolean(st.can_edit_routes || st.is_owner);
+  const navHTML = showBottomNav ? `
+    <nav class="bottom-nav">
+      <button type="button" class="nav-tab ${activeTab === "routes" ? "active" : ""}" onclick="setTab('routes')">
+        <span class="nav-pill">${ICONS.routeTab}</span>
+        <span>Маршруты</span>
+      </button>
+      ${canEdit ? `
+      <button type="button" class="nav-tab ${activeTab === "editor" ? "active" : ""}" onclick="setTab('editor')">
+        <span class="nav-pill">${ICONS.edit}</span>
+        <span>Редактор</span>
+      </button>` : ""}
+      <button type="button" class="nav-tab ${activeTab === "mydevices" ? "active" : ""}" onclick="setTab('mydevices')">
+        <span class="nav-pill">${ICONS.device}</span>
+        <span>Устройства</span>
+      </button>
+    </nav>` : "";
+
+  let sheetHTML = "";
+  if (activeSheet) {
+    if (activeSheet.kind === "route") sheetHTML = renderRouteBottomSheet(st);
+    else if (activeSheet.kind === "owner") sheetHTML = renderOwnerSheet(st);
+    else sheetHTML = renderEditorSheet(st);
+  }
+
+  root.innerHTML = `<div class="screen-wrap">${screenHTML}</div>${navHTML}${sheetHTML}`;
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  refreshState(false);
+  setInterval(() => {
+    const tag = document.activeElement?.tagName;
+    if (!draftDirty && !menuOpen && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+      refreshState(false);
+    }
+  }, 3500);
+});
+</script>
+</body>
+</html>

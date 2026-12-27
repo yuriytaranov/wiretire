@@ -516,20 +516,42 @@ class WireTireComposeUiTest {
     }
 
     @Test
-    fun ownerScreen_openedFromMenu_andHiddenForRegularUser() {
+    fun ownerScreen_openedFromMenu_andDevicesTabVisibleForBothOwnerAndRegularUser() {
+        var createdSelfInviteUser: String? = null
         var state by mutableStateOf(ownerState())
 
         composeRule.setContent {
             WireTireContent(
                 state = state,
                 actions = WireTireUiActions(
+                    onSelectTab = { tab -> state = state.copy(activeTab = tab) },
                     onOpenOwnerScreen = { state = state.copy(ownerScreenOpen = true) },
-                    onCloseOwnerScreen = { state = state.copy(ownerScreenOpen = false) }
+                    onCloseOwnerScreen = { state = state.copy(ownerScreenOpen = false) },
+                    onCreateInvite = { uid, _ ->
+                        createdSelfInviteUser = uid
+                        state = state.copy(generatedInviteUri = "wiretire-invite://self-invite-token")
+                    },
+                    onClearGeneratedInvite = {
+                        state = state.copy(generatedInviteUri = null)
+                    }
                 )
             )
         }
 
-        // Owner opens Управление сетью via ⋮ menu
+        // Owner sees Устройства tab in bottom navigation and can add own device there
+        composeRule.onNodeWithText("Устройства").assertIsDisplayed().performClick()
+        assertEquals(AppTab.DEVICES, state.activeTab)
+        composeRule.onNodeWithText("mobile-1").assertIsDisplayed()
+        composeRule.onNodeWithText("desktop-1").assertIsDisplayed()
+        // Other users' devices ("tablet-user" of "guest") must NOT appear in owner's personal Устройства tab!
+        assertEquals(0, composeRule.onAllNodesWithText("tablet-user").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Добавить моё устройство").assertIsDisplayed().performClick()
+        assertEquals("owner", createdSelfInviteUser)
+        composeRule.onNodeWithText("Приглашение готово").assertIsDisplayed()
+        composeRule.onNodeWithText("Скрыть").performClick()
+
+        // Return to Маршруты and open Управление сетью via ⋮ menu
+        composeRule.onNodeWithText("Маршруты").performClick()
         composeRule.onNodeWithContentDescription("Меню").performClick()
         composeRule.onNodeWithText("Управление сетью").assertIsDisplayed().performClick()
         assertTrue(state.ownerScreenOpen)
@@ -538,7 +560,9 @@ class WireTireComposeUiTest {
         composeRule.onNodeWithText("Сеть").assertIsDisplayed()
         composeRule.onNodeWithText("Ноды").assertIsDisplayed()
         composeRule.onNodeWithText("Доступ").assertIsDisplayed()
-        composeRule.onNodeWithText("Устройства").assertIsDisplayed()
+        // Owner settings shows Пользователи и устройства (without duplicate standalone Устройства row)
+        composeRule.onNodeWithText("Пользователи и устройства").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Устройства").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Приглашения").assertIsDisplayed()
         composeRule.onNodeWithText("Дополнительно").assertIsDisplayed()
         composeRule.onNodeWithText("Права доступа").assertIsDisplayed()
@@ -556,15 +580,30 @@ class WireTireComposeUiTest {
         composeRule.waitForIdle()
         assertFalse(state.ownerScreenOpen)
 
-        // Regular user has NO "Редактор" tab and NO "Управление сетью" menu item
+        // Regular user has NO "Редактор" tab and NO "Управление сетью",
+        // but DOES have the "Устройства" tab and CAN issue a self-device invite!
+        createdSelfInviteUser = null
         state = state.copy(
-            core = state.core.copy(role = "user", routes = emptyList()),
+            activeTab = AppTab.ROUTES,
+            core = state.core.copy(
+                userId = "guest",
+                role = "user",
+                deviceId = "tablet-user",
+                routes = emptyList(),
+                devices = listOf(DeviceItem("tablet-user", "guest", "active", "pk3", "2027-01-01T00:00:00Z"))
+            ),
             vpn = VpnRuntimeState()
         )
         assertEquals(0, composeRule.onAllNodesWithText("Редактор").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Устройства").assertIsDisplayed()
         composeRule.onNodeWithText("Вам пока не назначены маршруты").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Меню").performClick()
         assertEquals(0, composeRule.onAllNodesWithText("Управление сетью").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Устройства").performClick()
+        composeRule.onNodeWithText("tablet-user").assertIsDisplayed()
+        composeRule.onNodeWithText("Добавить моё устройство").assertIsDisplayed().performClick()
+        assertEquals("guest", createdSelfInviteUser)
+        composeRule.onNodeWithText("Приглашение готово").assertIsDisplayed()
     }
 
     @Test
@@ -654,5 +693,225 @@ class WireTireComposeUiTest {
         // Replacing invite resets confirmation
         composeRule.onNodeWithText("Заменить").performClick()
         composeRule.onNodeWithText("Проверить").assertIsDisplayed()
+    }
+
+    @Test
+    fun ownerAddUser_addDevice_importCa_offlineResilience_andMinimalNotification() {
+        var createdUser: Triple<String, String, List<String>>? = null
+        var switchedEndpoint: String? = null
+        var createdInviteUser: String? = null
+
+        var state by mutableStateOf(
+            ownerState(
+                ownerScreenOpen = true,
+                controlState = "unreachable",
+                vpn = VpnRuntimeState(active = false)
+            ).copy(
+                core = ownerState().core.copy(
+                    controlState = "unreachable",
+                    hasLocalCa = false,
+                    users = listOf(
+                        com.wiretire.android.bridge.UserItem("owner", "owner", true),
+                        com.wiretire.android.bridge.UserItem("guest", "user", true)
+                    ),
+                    grants = listOf(
+                        com.wiretire.android.bridge.GrantItem("guest", "work")
+                    ),
+                    pendingEnrollments = listOf(
+                        com.wiretire.android.bridge.PendingEnrollmentItem(
+                            "enr-1", "device", "guest", "mobile-2", "fp-sha256-test", "pending_approval"
+                        )
+                    )
+                )
+            )
+        )
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onOpenOwnerScreen = { state = state.copy(ownerScreenOpen = true) },
+                    onCloseOwnerScreen = { state = state.copy(ownerScreenOpen = false) },
+                    onCreateUser = { uid, role, routes ->
+                        createdUser = Triple(uid, role, routes)
+                    },
+                    onCreateInvite = { uid, _ -> createdInviteUser = uid },
+                    onSetControlEndpoint = { ep -> switchedEndpoint = ep }
+                )
+            )
+        }
+
+        // 1. Even while control is unreachable, Owner screen is accessible, Users & their Devices work
+        //    (showing only other users like "guest" and their devices like "tablet-user", NOT "owner"):
+        composeRule.onNodeWithText("Пользователи и устройства").performClick()
+        assertEquals(0, composeRule.onAllNodesWithText("owner").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("guest").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("tablet-user").assertIsDisplayed()
+        composeRule.onNodeWithText("Добавить устройство пользователю").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Новое приглашение").assertIsDisplayed()
+        composeRule.onNodeWithText("Создать приглашение").performClick()
+        assertEquals("guest", createdInviteUser)
+
+        // Go back to Users list and add a new user
+        composeRule.onNodeWithText("Назад").performClick()
+        composeRule.onNodeWithText("К списку пользователей").performClick()
+        composeRule.onNodeWithText("Добавить пользователя").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Например: family или colleague").performTextInput("friend")
+        composeRule.onNodeWithText("Только сохранить пользователя").performClick()
+        assertEquals("friend", createdUser?.first)
+        assertEquals("user", createdUser?.second)
+        assertTrue(createdUser!!.third.contains("work"))
+
+        // Close sheet, open Invites -> shows CA key import action when hasLocalCa == false
+        composeRule.onNodeWithContentDescription("Закрыть").performClick()
+        composeRule.onNodeWithText("Приглашения").performClick()
+        composeRule.onNodeWithText("Импортировать ключ подписи CA").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Закрыть").performClick()
+
+        // 2. Return to Routes screen while controlState == "unreachable":
+        //    - Route toggles MUST still be enabled (for valid cached profile / entry fast-path)!
+        //    - "Управление сетью" MUST still be present in ⋮ menu!
+        //    - "Устройство" -> "Сменить точку входа" allows switching away from unreachable node!
+        composeRule.onNodeWithContentDescription("К списку маршрутов").performClick()
+        composeRule.onNodeWithContentDescription("Маршрут Работа").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Меню").performClick()
+        composeRule.onNodeWithText("Управление сетью").assertIsDisplayed()
+        composeRule.onNodeWithText("Устройство").performClick()
+        composeRule.onNodeWithText("Сменить точку входа").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Узел B").performClick()
+        composeRule.onNodeWithText("Применить").performClick()
+        assertEquals("198.51.100.15:7443", switchedEndpoint)
+
+        // 3. Verify concise notification title (only route name, no "WireTire" prefix), live ↓/↑ B/s subtitle, & boot auto-reconnect rules!
+        val svc = com.wiretire.android.vpn.WireTireVpnService()
+        assertEquals("Работа", svc.notificationTitleFor("Работа"))
+        assertEquals("VPN", svc.notificationTitleFor("   "))
+        assertEquals("↓ 0 B/s   ↑ 0 B/s", svc.notificationTrafficTextFor(0L, 0L))
+        assertEquals("↓ 12.5 KB/s   ↑ 512 B/s", svc.notificationTrafficTextFor(12800L, 512L))
+
+        assertTrue(com.wiretire.android.vpn.BootCompletedReceiver.shouldHandleBroadcastAction(android.content.Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(com.wiretire.android.vpn.BootCompletedReceiver.shouldHandleBroadcastAction("android.intent.action.QUICKBOOT_POWERON"))
+        assertTrue(com.wiretire.android.vpn.BootCompletedReceiver.shouldHandleBroadcastAction(android.content.Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                desiredActive = true,
+                lastRouteId = "work",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+        assertFalse(
+            com.wiretire.android.vpn.BootCompletedReceiver.shouldAutoStartOnBoot(
+                autoReconnectEnabled = true,
+                desiredActive = false, // manually disconnected before reboot -> stay off!
+                lastRouteId = "work",
+                profileEnrolled = true,
+                vpnPermissionGranted = true
+            )
+        )
+
+        val store = com.wiretire.android.policy.AppPolicyStore(composeRule.activity)
+        assertTrue("autoReconnectOnBoot enabled by default", store.loadAutoReconnectOnBoot())
+        store.saveLastRoute("work", 2L, "Работа", desiredActive = true)
+        assertTrue(store.isDesiredActive())
+        assertEquals("Работа", store.loadLastRouteName())
+        store.setDesiredActive(false)
+        assertFalse(store.isDesiredActive())
+        val ctx = composeRule.activity
+        org.junit.Assert.assertNotNull(ctx.getDrawable(com.wiretire.android.R.mipmap.ic_launcher))
+        org.junit.Assert.assertNotNull(ctx.getDrawable(com.wiretire.android.R.drawable.ic_wiretire_notification))
+    }
+
+    @Test
+    fun revokedDevices_separatedIntoLowerSection_withReconnectAndDelete() {
+        var reconnectedPair: Pair<String, String>? = null
+        var deletedDeviceId: String? = null
+        var submittedDeviceId: String? = null
+
+        val devicesWithRevoked = listOf(
+            DeviceItem("mobile-1", "owner", "active", "pk1", "2027-01-01T00:00:00Z"),
+            DeviceItem("desktop-1", "owner", "active", "pk2", "2027-01-01T00:00:00Z"),
+            DeviceItem("mobile-revoked", "owner", "revoked", "pk-old", "2027-01-01T00:00:00Z")
+        )
+
+        var state by mutableStateOf(
+            ownerState(activeTab = AppTab.DEVICES).copy(
+                core = ownerState().core.copy(devices = devicesWithRevoked)
+            )
+        )
+
+        composeRule.setContent {
+            WireTireContent(
+                state = state,
+                actions = WireTireUiActions(
+                    onReconnectDevice = { uid, devId ->
+                        reconnectedPair = uid to devId
+                        state = state.copy(
+                            generatedInviteUri = "wiretire-invite://reconnect-token",
+                            generatedInviteTargetDevice = devId
+                        )
+                    },
+                    onClearGeneratedInvite = {
+                        state = state.copy(
+                            generatedInviteUri = null,
+                            generatedInviteTargetDevice = null
+                        )
+                    },
+                    onDeleteDevice = { devId ->
+                        deletedDeviceId = devId
+                        state = state.copy(
+                            core = state.core.copy(
+                                devices = state.core.devices.filterNot { it.deviceId == devId }
+                            )
+                        )
+                    },
+                    onSubmitEnrollment = { _, devId ->
+                        submittedDeviceId = devId
+                    }
+                )
+            )
+        }
+
+        // Primary list counts only active devices (2), while revoked device moves to lower section (1)
+        composeRule.onNodeWithText("Мои устройства (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Отозванные устройства (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("mobile-revoked").assertIsDisplayed()
+        composeRule.onNodeWithText("Доступ отозван").assertIsDisplayed()
+
+        // Reconnect generates targeted invite
+        composeRule.onNodeWithText("Переподключить").assertIsDisplayed().performClick()
+        assertEquals("owner" to "mobile-revoked", reconnectedPair)
+        composeRule.onNodeWithText("Переподключение · mobile-revoked").assertIsDisplayed()
+        composeRule.onNodeWithText("Скрыть").performClick()
+
+        // Delete opens confirmation dialog and removes revoked record
+        composeRule.onNodeWithText("Удалить").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Удалить запись об устройстве?").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Удалить").fetchSemanticsNodes().let {
+            composeRule.onAllNodesWithText("Удалить")[it.lastIndex].performClick()
+        }
+        assertEquals("mobile-revoked", deletedDeviceId)
+        assertEquals(0, composeRule.onAllNodesWithText("Отозванные устройства (1)").fetchSemanticsNodes().size)
+
+        // Enrollment screen pre-fills targetDeviceId when reconnect invite is previewed
+        state = UiState(
+            core = CoreStateSnapshot(enrolled = false),
+            stagedInviteUri = "wiretire-invite://reconnect-token",
+            invitePreview = InvitePreview(
+                networkId = "wt-demo",
+                inviteId = "inv-rec",
+                kind = "device",
+                targetUserId = "owner",
+                targetDeviceId = "mobile-revoked",
+                endpoint = "198.51.100.10:7443",
+                serverFingerprint = "aa:bb:cc",
+                expiresAt = "2026-12-27T15:00:00Z",
+                expired = false
+            )
+        )
+        composeRule.onNodeWithText("Подтверждаю отпечаток сервера этой сети").performClick()
+        composeRule.onNodeWithText("Зарегистрировать устройство").assertIsEnabled().performClick()
+        assertEquals("mobile-revoked", submittedDeviceId)
     }
 }

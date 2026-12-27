@@ -39,9 +39,12 @@ func main() {
 	inviteFile := flag.String("invite-file", "", "node invite URI file for --join (or stdin)")
 	joinPrepareOnly := flag.Bool("join-prepare-only", false, "submit node CSR for --join and exit (for scripted approval tests)")
 	dataDir := flag.String("data-dir", "", "server data directory for keys, certificates, and state")
-	listenAddr := flag.String("listen", "127.0.0.1:7443", "control-plane gRPC TLS listen address")
+	listenAddr := flag.String("listen", "127.0.0.1:27443", "control-plane gRPC TLS listen address")
 	raftListen := flag.String("raft-listen", "", "Raft mTLS TCP listen address (enables HashiCorp Raft cluster mode)")
 	raftAddr := flag.String("raft-addr", "", "advertised Raft mTLS TCP address (defaults to --raft-listen)")
+	raftHeartbeat := flag.Duration("raft-heartbeat-timeout", 0, "optional Raft heartbeat timeout override (e.g. 1500ms for high-RTT WAN)")
+	raftElection := flag.Duration("raft-election-timeout", 0, "optional Raft election timeout override (e.g. 1500ms for high-RTT WAN)")
+	raftLease := flag.Duration("raft-lease-timeout", 0, "optional Raft leader lease timeout override (e.g. 800ms for high-RTT WAN)")
 	networkID := flag.String("network-id", "", "optional network_id for --init (random if omitted)")
 	nodeID := flag.String("node-id", "", "node_id for --init or --join")
 	label := flag.String("label", "", "human-readable node label for --init or --join")
@@ -68,7 +71,7 @@ func main() {
 	relayBindIP := flag.String("relay-bind-ip", "0.0.0.0", "IP address to bind managed UDP relay listeners on")
 	enableExit := flag.Bool("enable-exit", false, "enable real AmneziaWG Exit TUN interface on this node")
 	exitInterface := flag.String("exit-interface", "awg0", "Exit AmneziaWG TUN interface name")
-	exitListenPort := flag.Uint("exit-listen-port", 51820, "Exit AmneziaWG UDP listen port")
+	exitListenPort := flag.Uint("exit-listen-port", 24782, "Exit AmneziaWG UDP listen port")
 	exitTunnelCIDR := flag.String("exit-tunnel-cidr", "", "Exit TUN IPv4 CIDR (defaults to 10.99.0.1/16 when --enable-exit is set)")
 	exitDNS := flag.String("exit-dns", "auto", "DNS server advertised to clients ('auto' uses Exit TUN IP with built-in DNS forwarder)")
 	exitDNSUpstream := flag.String("exit-dns-upstream", "", "optional comma-separated upstream DNS servers for built-in Exit DNS forwarder")
@@ -82,7 +85,7 @@ func main() {
 	probeInterval := flag.Duration("probe-interval", 8*time.Second, "directed topology probe sweep interval")
 	probeTTL := flag.Duration("probe-ttl", 22*time.Second, "directed observation freshness TTL")
 	probeMinGap := flag.Duration("probe-min-gap", 1*time.Second, "minimum per-edge probe cooldown")
-	probeBindPort := flag.Uint("probe-bind-port", 7445, "non-echoing UDP probe port (0 = auto)")
+	probeBindPort := flag.Uint("probe-bind-port", 27445, "non-echoing UDP probe port (0 = auto)")
 
 	flag.Parse()
 
@@ -145,7 +148,7 @@ func main() {
 			NewGenerationID:      *newGeneration,
 			NodeID:               *nodeID,
 			Label:                *label,
-			Endpoints:            []string{ep},
+			Endpoints:            splitEndpointsCSV(ep),
 			RaftAddr:             ra,
 			RequireReauthDevices: *requireReauth,
 			StartInLockdown:      *startLockdown,
@@ -218,7 +221,7 @@ func main() {
 			NetworkID:    *networkID,
 			NodeID:       *nodeID,
 			Label:        *label,
-			Endpoints:    []string{ep},
+			Endpoints:    splitEndpointsCSV(ep),
 			RaftAddr:     ra,
 			BootstrapTTL: *bootstrapTTL,
 		})
@@ -317,7 +320,7 @@ func main() {
 				JoinEndpoint:    *joinAddr,
 				NodeID:          *nodeID,
 				Label:           *label,
-				Endpoints:       []string{ep},
+				Endpoints:       splitEndpointsCSV(ep),
 				RaftAddr:        ra,
 				Invite:          inv,
 				WaitForApproval: !*joinPrepareOnly,
@@ -387,10 +390,13 @@ func main() {
 	}
 
 	srv, err := control.NewServer(control.ServerOptions{
-		DataDir:           *dataDir,
-		RaftListenAddr:    *raftListen,
-		RaftAdvertiseAddr: *raftAddr,
-		Dataplane:         dpIface,
+		DataDir:            *dataDir,
+		RaftListenAddr:     *raftListen,
+		RaftAdvertiseAddr:  *raftAddr,
+		HeartbeatTimeout:   *raftHeartbeat,
+		ElectionTimeout:    *raftElection,
+		LeaderLeaseTimeout: *raftLease,
+		Dataplane:          dpIface,
 		PeerLeaseTTL:      *peerLeaseTTL,
 		EnableMonitoring:  *enableMonitoring,
 		ProbeInterval:     *probeInterval,
@@ -466,6 +472,23 @@ func main() {
 	if !controlStopped {
 		_ = srv.Stop()
 	}
+}
+
+func splitEndpointsCSV(raw string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if _, ok := seen[part]; ok {
+			continue
+		}
+		seen[part] = struct{}{}
+		out = append(out, part)
+	}
+	return out
 }
 
 func writeMetricsLoop(path string, interval time.Duration, srv *control.Server, dp *dataplane.Executor, stopCh <-chan struct{}) {

@@ -134,7 +134,7 @@ func (s *Server) leaderControlEndpoint() (leaderID string, endpoint string, err 
 
 // dialNodeMTLS opens an authenticated node-to-node mTLS 1.3 gRPC connection to another cluster member,
 // verifying the peer certificate is a valid KindNode cert for this NetworkID.
-func (s *Server) dialNodeMTLS(endpoint string) (*grpc.ClientConn, error) {
+func (s *Server) dialNodeMTLS(endpoint string, extraOpts ...grpc.DialOption) (*grpc.ClientConn, error) {
 	s.tlsMu.RLock()
 	nodeCertPEM := append([]byte(nil), s.nodeCertPEM...)
 	localCA := append([]byte(nil), s.localCAPEM...)
@@ -186,16 +186,21 @@ func (s *Server) dialNodeMTLS(endpoint string) (*grpc.ClientConn, error) {
 			return nil
 		},
 	}
-	return grpc.NewClient(endpoint, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+	opts := append([]grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}, extraOpts...)
+	return grpc.NewClient(endpoint, opts...)
 }
 
-// dialLeaderAsNode opens a node-to-node mTLS gRPC connection to the current Raft leader.
+// dialLeaderAsNode opens a node-to-node mTLS gRPC connection to the current Raft leader,
+// falling back to transiting through an intermediate cluster peer's LeaderChannel if direct TCP is blocked.
 func (s *Server) dialLeaderAsNode() (*grpc.ClientConn, error) {
-	_, ep, err := s.leaderControlEndpoint()
+	leaderID, ep, err := s.leaderControlEndpoint()
 	if err != nil {
 		return nil, err
 	}
-	return s.dialNodeMTLS(ep)
+	return s.dialNodeMTLS("passthrough:///raft-leader", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		conn, _, derr := s.openUpstreamLeaderConn(ctx, leaderID, ep, 0)
+		return conn, derr
+	}))
 }
 
 // ClusterStatus reports live Raft consensus status and cluster membership.
@@ -514,14 +519,19 @@ func PrepareNodeJoin(ctx context.Context, opts NodeJoinPrepareOptions) (*Pending
 		return nil, false, err
 	}
 
-	// Stage 2: SubmitCSR to any cluster member (follower forwards SubmitCSR to leader).
+	// Stage 2: SubmitCSR to any reachable cluster member (follower forwards SubmitCSR to leader).
 	if err := hook("submit_csr"); err != nil {
 		return nil, false, err
 	}
-	cc, _, err := DialPinnedFingerprint(ctx, joinEP, opts.Invite.ServerFingerprint)
+	joinCandidates := opts.Invite.AllEndpoints()
+	if strings.TrimSpace(joinEP) != "" {
+		joinCandidates = append([]string{strings.TrimSpace(joinEP)}, joinCandidates...)
+	}
+	cc, chosenJoinEP, _, err := DialInviteEndpoints(ctx, opts.Invite.NetworkID, joinCandidates, opts.Invite.ServerFingerprint, opts.Invite.CAPubKey, time.Now().UTC())
 	if err != nil {
 		return nil, false, fmt.Errorf("connect join peer %s: %w", joinEP, err)
 	}
+	joinEP = chosenJoinEP
 	defer cc.Close()
 
 	enrollCli := pb.NewEnrollmentServiceClient(cc)

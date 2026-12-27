@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Clean transparent-background monochrome status bar glyph: multi-hop W + exit node -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M3.5,7.5 L7.6,17.5 L12,10.2 L16.4,17.5 L20.5,7.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.3" />
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3.5,7.5m-2.0,0a2.0,2.0 0,1 1,4.0 0a2.0,2.0 0,1 1,-4.0 0" />
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.5,7.5m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
+</vector>

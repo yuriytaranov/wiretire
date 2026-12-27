@@ -742,5 +742,14 @@ func RotateNodeCertFlow(ctx context.Context, ownerDir, endpoint, nodeDir string,
 	if err := writeFileAtomic(filepath.Join(nodeDir, "node.key"), keyPEM, 0o600); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(nodeDir, "node.crt"), signedCertPEM, 0o644)
+	if err := writeFileAtomic(filepath.Join(nodeDir, "node.crt"), signedCertPEM, 0o644); err != nil {
+		return err
+	}
+	// If this node was originally initialized with --init (has bootstrap.crt), update bootstrap.crt
+	// to match the rotated node.key during initial Raft log replay before state.BootstrapCompleted loads.
+	bootCertPath := filepath.Join(nodeDir, "bootstrap.crt")
+	if _, serr := os.Stat(bootCertPath); serr == nil {
+		_ = writeFileAtomic(bootCertPath, signedCertPEM, 0o644)
+	}
+	return nil
 }

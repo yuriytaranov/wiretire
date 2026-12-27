@@ -319,4 +319,43 @@ class RouteEditorAndStateLogicTest {
         assertFalse(afterStop.revocationStoppingVpn)
         assertFalse(afterStop.vpn.active)
     }
+
+    @Test
+    fun loadInitialCoreFromDisk_preventsEnrollmentScreenFlashOnColdStart() {
+        val dir = kotlin.io.path.createTempDirectory("wt-coldstart").toFile()
+        try {
+            // 1. Fresh install (no profile.json) -> enrolled=false
+            val fresh = CoreSnapshotMerger.loadInitialCoreFromDisk(dir)
+            assertFalse(fresh.enrolled)
+
+            // 2. Enrolled device with profile.json + ui_state_cache.json -> enrolled=true immediately on frame 0!
+            java.io.File(dir, "profile.json").writeText(
+                """{"network_id":"wt-net","user_id":"owner","device_id":"mobile-1","endpoint":"192.0.2.10:7443","has_ca":false}"""
+            )
+            java.io.File(dir, "ui_state_cache.json").writeText(
+                """
+                {
+                  "enrolled": true,
+                  "network_id": "wt-net",
+                  "user_id": "owner",
+                  "role": "owner",
+                  "device_id": "mobile-1",
+                  "endpoint": "192.0.2.10:7443",
+                  "routes": [{"route_id":"work","name":"Работа","owner_id":"owner","active_revision":1,"latest_revision":1,"revisions":[]}],
+                  "users": [{"user_id":"owner","role":"owner","enabled":true},{"user_id":"guest","role":"user","enabled":true}]
+                }
+                """.trimIndent()
+            )
+
+            val loaded = CoreSnapshotMerger.loadInitialCoreFromDisk(dir, hasSealedCa = true)
+            assertTrue(loaded.enrolled)
+            assertTrue(loaded.hasLocalCa)
+            assertEquals("owner", loaded.role)
+            assertEquals(1, loaded.routes.size)
+            assertEquals("Работа", loaded.routes.first().name)
+            assertEquals(2, loaded.users.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

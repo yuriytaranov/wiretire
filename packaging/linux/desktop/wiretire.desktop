@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=WireTire
+GenericName=VPN & SOCKS5 Client
+Comment=WireTire manual-route AmneziaWG VPN and local SOCKS5 client
+Exec=/usr/bin/wiretire-desktop --open routes
+Icon=wiretire
+Terminal=false
+Categories=Network;Security;VPN;
+StartupNotify=true

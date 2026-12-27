@@ -1,6 +1,8 @@
 package pki
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -69,6 +71,7 @@ func DecodeBootstrapBundle(input string) (BootstrapBundle, error) {
 
 // InviteBundle carries a one-time device or node enrollment invitation.
 // QR and manual input encode the exact same canonical representation.
+// Endpoints and CAPubKey allow the invitee to connect via ANY reachable cluster node.
 type InviteBundle struct {
 	Version           int       `json:"v"`
 	NetworkID         string    `json:"network_id"`
@@ -76,9 +79,87 @@ type InviteBundle struct {
 	InviteToken       string    `json:"invite_token"`
 	Kind              string    `json:"kind"` // "device" | "node"
 	TargetUserID      string    `json:"target_user_id,omitempty"`
+	TargetDeviceID    string    `json:"target_device_id,omitempty"`
 	Endpoint          string    `json:"endpoint"`
+	Endpoints         []string  `json:"endpoints,omitempty"`
 	ServerFingerprint string    `json:"server_fingerprint"`
+	CAPubKey          string    `json:"ca_pub,omitempty"`
 	ExpiresAt         time.Time `json:"expires_at"`
+}
+
+// AllEndpoints returns the deduplicated list of candidate control-plane endpoints in priority order.
+func (b InviteBundle) AllEndpoints() []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		ep := strings.TrimSpace(raw)
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	add(b.Endpoint)
+	for _, ep := range b.Endpoints {
+		add(ep)
+	}
+	return out
+}
+
+// ExtractCAPubKeyBase64 extracts the compact 32-byte Ed25519 public key from a CA certificate PEM
+// as a 43-character raw base64url string for embedding in multi-node invites.
+func ExtractCAPubKeyBase64(caCertPEM []byte) (string, error) {
+	cert, err := ParseCertificatePEM(caCertPEM)
+	if err != nil {
+		return "", err
+	}
+	pub, ok := cert.PublicKey.(ed25519.PublicKey)
+	if !ok || len(pub) != ed25519.PublicKeySize {
+		return "", errors.New("CA certificate does not carry an Ed25519 public key")
+	}
+	return base64.RawURLEncoding.EncodeToString(pub), nil
+}
+
+// VerifyNodeCertWithCAPubKey cryptographically verifies that cert is a non-expired KindNode ServerAuth
+// leaf certificate for expectedNetworkID signed by the 32-byte Ed25519 CA public key caPubBase64.
+func VerifyNodeCertWithCAPubKey(cert *x509.Certificate, caPubBase64, expectedNetworkID string, now time.Time) error {
+	if cert == nil {
+		return errors.New("nil server certificate")
+	}
+	if cert.IsCA {
+		return errors.New("CA certificate cannot be used as a server leaf")
+	}
+	rawPub, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(caPubBase64))
+	if err != nil || len(rawPub) != ed25519.PublicKeySize {
+		return errors.New("invalid ca_pub Ed25519 key")
+	}
+	if cert.SignatureAlgorithm != x509.PureEd25519 {
+		return fmt.Errorf("unexpected server cert signature algorithm %s", cert.SignatureAlgorithm)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(rawPub), cert.RawTBSCertificate, cert.Signature) {
+		return errors.New("server certificate signature does not match network CA")
+	}
+	if now.Before(cert.NotBefore.Add(-2*time.Minute)) || now.After(cert.NotAfter) {
+		return fmt.Errorf("server certificate is outside validity window (%s .. %s)",
+			cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+	}
+	if !hasExtKeyUsage(cert, x509.ExtKeyUsageServerAuth) {
+		return errors.New("server certificate lacks ExtKeyUsageServerAuth")
+	}
+	u, err := findWireTireURI(cert.URIs)
+	if err != nil {
+		return err
+	}
+	kind, netID, _, _, nodeID, err := parseIdentityURI(u)
+	if err != nil {
+		return err
+	}
+	if kind != KindNode || nodeID == "" {
+		return fmt.Errorf("expected KindNode server certificate, got %s", kind)
+	}
+	if expectedNetworkID != "" && netID != expectedNetworkID {
+		return fmt.Errorf("server certificate network_id %q != expected %q", netID, expectedNetworkID)
+	}
+	return nil
 }
 
 func (b InviteBundle) EncodeManual() (string, error) {

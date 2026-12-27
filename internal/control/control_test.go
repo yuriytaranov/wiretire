@@ -560,8 +560,15 @@ func TestT05_RBACAuthBoundariesAndIndependentDeviceRevocation(t *testing.T) {
 	if _, err := pb.NewNodesServiceClient(ccGuest).Join(forgedCtx, &pb.JoinNodeRequest{Node: &pb.Node{NodeId: "rogue"}}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("expected PermissionDenied for User -> JoinNode, got %v", err)
 	}
-	if _, err := pb.NewEnrollmentServiceClient(ccGuest).CreateInvite(forgedCtx, &pb.CreateInviteRequest{TargetUserId: "guest", InviteKind: "device"}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected PermissionDenied for User -> CreateInvite, got %v", err)
+	if _, err := pb.NewEnrollmentServiceClient(ccGuest).CreateInvite(forgedCtx, &pb.CreateInviteRequest{TargetUserId: "owner", InviteKind: "device"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for User -> CreateInvite(other user), got %v", err)
+	}
+	if _, err := pb.NewEnrollmentServiceClient(ccGuest).CreateInvite(forgedCtx, &pb.CreateInviteRequest{InviteKind: "node"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for User -> CreateInvite(node), got %v", err)
+	}
+	// Positive control: authenticated regular user CAN create a self-device invite strictly for their own user_id ("guest")!
+	if selfInv, err := pb.NewEnrollmentServiceClient(ccGuest).CreateInvite(ctx, &pb.CreateInviteRequest{TargetUserId: "guest", InviteKind: "device"}); err != nil || selfInv.GetInviteId() == "" {
+		t.Fatalf("expected User -> CreateInvite(self) to succeed, got resp=%+v err=%v", selfInv, err)
 	}
 	if _, err := pb.NewDevicesServiceClient(ccGuest).RevokeDevice(forgedCtx, &pb.RevokeDeviceRequest{DeviceId: "owner-admin"}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("expected PermissionDenied for User -> RevokeDevice, got %v", err)
@@ -1041,5 +1048,94 @@ func TestSetNodeLabelPreservesMetadataAndPropagates(t *testing.T) {
 		t.Fatal("expected PermissionDenied for non-owner SetNodeLabel")
 	} else if status.Code(errors.Unwrap(err)) != codes.PermissionDenied && !strings.Contains(err.Error(), "PermissionDenied") {
 		t.Fatalf("expected PermissionDenied, got %v", err)
+	}
+}
+
+func TestDeleteRevokedDeviceAndReconnectKeyRotation(t *testing.T) {
+	env := setupBootstrappedEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	ccOwner, ownerProf, err := DialClientDir(env.ownerDir, env.clock.Now)
+	if err != nil {
+		t.Fatalf("DialClientDir(owner): %v", err)
+	}
+	defer ccOwner.Close()
+
+	if _, err := pb.NewUsersServiceClient(ccOwner).UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: ownerProf.NetworkID, RequestId: "u-alice"},
+		User:   &pb.User{UserId: "alice", Role: pb.UserRole_USER_ROLE_USER, Enabled: true},
+	}); err != nil {
+		t.Fatalf("UpsertUser(alice): %v", err)
+	}
+
+	oldDir, _ := env.enrollDevice("alice", "mobile-1", 24*time.Hour)
+	aliceKeepDir, _ := env.enrollDevice("alice", "desktop-1", 24*time.Hour)
+
+	devCli := pb.NewDevicesServiceClient(ccOwner)
+
+	// 1. Deleting an ACTIVE device must be rejected with FailedPrecondition.
+	if _, err := devCli.DeleteDevice(ctx, &pb.DeleteDeviceRequest{
+		Header:   &pb.WriteHeader{NetworkId: ownerProf.NetworkID, RequestId: "del-active"},
+		DeviceId: "mobile-1",
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition deleting active device, got %v", err)
+	}
+
+	// 2. Revoke mobile-1 -> old credential immediately gets DEVICE_REVOKED.
+	if _, err := devCli.RevokeDevice(ctx, &pb.RevokeDeviceRequest{
+		Header:   &pb.WriteHeader{NetworkId: ownerProf.NetworkID, RequestId: "rev-m1"},
+		DeviceId: "mobile-1",
+		Reason:   "lost phone",
+	}); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	ccOld, _, err := DialClientDir(oldDir, env.clock.Now)
+	if err == nil {
+		_, rerr := pb.NewRoutesServiceClient(ccOld).ListRoutes(ctx, &pb.ListRoutesRequest{})
+		_ = ccOld.Close()
+		if status.Code(rerr) != codes.Unauthenticated {
+			t.Fatalf("expected revoked cert to fail Unauthenticated, got %v", rerr)
+		}
+	}
+
+	// 3. Reconnect ("Ротировать / Переподключить") mobile-1 under the SAME device_id with a brand-new key!
+	rotatedDir, _ := env.enrollDevice("alice", "mobile-1", 24*time.Hour)
+	ccRotated, _, err := DialClientDir(rotatedDir, env.clock.Now)
+	if err != nil {
+		t.Fatalf("DialClientDir(rotated): %v", err)
+	}
+	defer ccRotated.Close()
+	if _, err := pb.NewDevicesServiceClient(ccRotated).ListOwn(ctx, &pb.ListDevicesRequest{}); err != nil {
+		t.Fatalf("rotated mobile-1 ListOwn failed: %v", err)
+	}
+
+	// 4. Revoke mobile-1 again, verify regular user alice can delete her own revoked device (and NOT owner's devices).
+	if _, err := devCli.RevokeDevice(ctx, &pb.RevokeDeviceRequest{
+		Header:   &pb.WriteHeader{NetworkId: ownerProf.NetworkID, RequestId: "rev-m1-2"},
+		DeviceId: "mobile-1",
+	}); err != nil {
+		t.Fatalf("RevokeDevice(2): %v", err)
+	}
+	ccAlice, aliceProf, err := DialClientDir(aliceKeepDir, env.clock.Now)
+	if err != nil {
+		t.Fatalf("DialClientDir(aliceKeep): %v", err)
+	}
+	defer ccAlice.Close()
+
+	if _, err := pb.NewDevicesServiceClient(ccAlice).DeleteDevice(ctx, &pb.DeleteDeviceRequest{
+		Header:   &pb.WriteHeader{NetworkId: aliceProf.NetworkID, RequestId: "alice-del-m1"},
+		DeviceId: "mobile-1",
+	}); err != nil {
+		t.Fatalf("alice DeleteDevice(own revoked mobile-1): %v", err)
+	}
+	ownList, err := pb.NewDevicesServiceClient(ccAlice).ListOwn(ctx, &pb.ListDevicesRequest{})
+	if err != nil {
+		t.Fatalf("ListOwn after delete: %v", err)
+	}
+	for _, d := range ownList.GetDevices() {
+		if d.GetDeviceId() == "mobile-1" {
+			t.Fatalf("deleted revoked device mobile-1 still present in ListOwn: %+v", d)
+		}
 	}
 }

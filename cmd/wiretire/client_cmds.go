@@ -18,6 +18,7 @@ import (
 	"wiretire/internal/clientcore"
 	"wiretire/internal/clientipc"
 	"wiretire/internal/control"
+	"wiretire/internal/desktopsvc"
 )
 
 func runTopology(args []string) {
@@ -187,14 +188,23 @@ func runRouteCheck(rest []string) {
 func runDaemon(args []string) {
 	if len(args) > 0 && args[0] == "stop" {
 		fs := flag.NewFlagSet("daemon stop", flag.ExitOnError)
-		cfgDir := fs.String("config-dir", defaultConfigDir(), "client profile directory")
+		modeStr := fs.String("mode", "user", "service mode: user|system")
+		cfgDir := fs.String("config-dir", "", "client profile directory")
+		ipcSock := fs.String("socket", "", "explicit IPC socket/pipe address")
 		_ = fs.Parse(args[1:])
-		if *cfgDir == "" {
-			die("--config-dir is required")
+		mode := desktopsvc.NormalizeMode(*modeStr)
+		dir := strings.TrimSpace(*cfgDir)
+		if dir == "" {
+			if mode == desktopsvc.ServiceModeSystem {
+				dir = desktopsvc.DefaultConfigDir(mode)
+			} else {
+				dir = defaultConfigDir()
+			}
 		}
+		ep, _ := clientipc.ResolveEndpoint(string(mode), dir, *ipcSock)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		cli := clientipc.NewClient(*cfgDir)
+		cli := clientipc.NewClientAt(ep)
 		if !cli.Ping(ctx) {
 			fmt.Println("Daemon is not running")
 			return
@@ -202,7 +212,6 @@ func runDaemon(args []string) {
 		if err := cli.Shutdown(ctx); err != nil {
 			die("daemon stop: %v", err)
 		}
-		// Wait briefly for socket removal
 		for i := 0; i < 30; i++ {
 			if !cli.Ping(ctx) {
 				break
@@ -214,58 +223,129 @@ func runDaemon(args []string) {
 	}
 
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	cfgDir := fs.String("config-dir", defaultConfigDir(), "client profile directory")
+	modeStr := fs.String("mode", "user", "service mode: user|system")
+	cfgDir := fs.String("config-dir", "", "client profile directory")
+	ipcSock := fs.String("socket", "", "optional override IPC Unix socket or Windows Named Pipe")
+	allowedGroup := fs.String("allowed-group", "", "optional Unix group granted access to system IPC socket")
 	endpoint := fs.String("endpoint", "", "optional override control endpoint")
 	allowedEntries := fs.String("allowed-entries", "", "comma-separated allowed remote entry IPs/hosts (M07.4)")
 	sysHelperSock := fs.String("sys-helper-socket", defaultSysHelperSocket(), "optional wiretire-syshelper Unix socket path for Linux System VPN (M09)")
 	crashAfter := fs.String("crash-after", "", "test-only fault injection: exit(98) after stage (killswitch|tun|routes|dns|replace)")
 	healthInterval := fs.Duration("health-interval", 3*time.Second, "in-tunnel AWG health check interval")
 	_ = fs.Parse(args)
-	if *cfgDir == "" {
-		die("--config-dir is required")
+
+	mode := desktopsvc.NormalizeMode(*modeStr)
+	dir := strings.TrimSpace(*cfgDir)
+	if dir == "" {
+		if mode == desktopsvc.ServiceModeSystem {
+			dir = desktopsvc.DefaultConfigDir(mode)
+		} else {
+			dir = defaultConfigDir()
+		}
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	core, err := clientcore.Open(clientcore.Options{
-		ConfigDir:            *cfgDir,
+	err := desktopsvc.RunService(desktopsvc.Options{
+		Mode:                 mode,
+		ConfigDir:            dir,
+		IPCEndpoint:          *ipcSock,
+		AllowedGroup:         *allowedGroup,
 		EndpointOverride:     *endpoint,
 		AllowedRemoteEntries: parseCSV(*allowedEntries),
 		SysHelperSocket:      *sysHelperSock,
 		CrashAfterStage:      *crashAfter,
 		HealthCheckInterval:  *healthInterval,
 		Logger:               logger,
-		SkipAutostart:        true,
 	})
 	if err != nil {
-		die("start client core: %v", err)
+		die("wiretire daemon: %v", err)
 	}
+}
 
-	stopCh := make(chan struct{}, 1)
-	triggerStop := func() {
-		select {
-		case stopCh <- struct{}{}:
-		default:
+func runService(args []string) {
+	if len(args) == 0 {
+		die("usage: wiretire service <install|ensure|uninstall|start|stop|restart|status> [--mode auto|system|user] [--config-dir <dir>] [--json]")
+	}
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	fs := flag.NewFlagSet("service "+action, flag.ExitOnError)
+	modeStr := fs.String("mode", "auto", "service mode: auto|system|user (auto = system if privileged, else user)")
+	cfgDir := fs.String("config-dir", "", "optional override profile directory")
+	exePath := fs.String("exe", "", "optional path to wiretire binary")
+	jsonOut := fs.Bool("json", false, "JSON output")
+	_ = fs.Parse(args[1:])
+
+	mode := desktopsvc.NormalizeMode(*modeStr)
+	switch action {
+	case "install":
+		if strings.EqualFold(strings.TrimSpace(*modeStr), "auto") || strings.TrimSpace(*modeStr) == "" {
+			st, err := desktopsvc.InstallAutoOSService(*exePath, *cfgDir)
+			if err != nil {
+				die("service install (auto -> %s): %v", mode, err)
+			}
+			if *jsonOut {
+				_ = json.NewEncoder(os.Stdout).Encode(st)
+				return
+			}
+			fmt.Printf("Installed and started WireTire %s service (%s) -> IPC %s\n", st.Mode, st.ServiceName, st.IPCEndpoint)
+			return
 		}
+		if err := desktopsvc.InstallOSService(mode, *exePath, *cfgDir); err != nil {
+			die("service install (%s): %v", mode, err)
+		}
+		st := desktopsvc.QueryOSServiceStatus(mode, *cfgDir)
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(st)
+			return
+		}
+		fmt.Printf("Installed and started WireTire %s service (%s) -> IPC %s\n", mode, st.ServiceName, st.IPCEndpoint)
+	case "ensure":
+		st, err := desktopsvc.EnsureAutoOSService(*exePath, *cfgDir)
+		if err != nil {
+			die("service ensure: %v", err)
+		}
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(st)
+			return
+		}
+		fmt.Printf("WireTire %s service ready (%s) -> IPC %s\n", st.Mode, st.ServiceName, st.IPCEndpoint)
+	case "uninstall":
+		if err := desktopsvc.UninstallOSService(mode); err != nil {
+			die("service uninstall (%s): %v", mode, err)
+		}
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "mode": mode})
+			return
+		}
+		fmt.Printf("Uninstalled WireTire %s service\n", mode)
+	case "start", "stop", "restart":
+		if err := desktopsvc.ControlOSService(action, mode); err != nil {
+			die("service %s (%s): %v", action, mode, err)
+		}
+		st := desktopsvc.QueryOSServiceStatus(mode, *cfgDir)
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(st)
+			return
+		}
+		fmt.Printf("Service %s (%s): running=%v ipc_ready=%v (%s)\n", st.ServiceName, mode, st.Running, st.IPCReady, st.IPCEndpoint)
+	case "status":
+		st := desktopsvc.QueryOSServiceStatus(mode, *cfgDir)
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(st)
+			return
+		}
+		fmt.Printf("OS=%s mode=%s service=%s installed=%v running=%v ipc_ready=%v ipc=%s detail=%q\n",
+			st.OS, st.Mode, st.ServiceName, st.Installed, st.Running, st.IPCReady, st.IPCEndpoint, st.Detail)
+	case "firewall-setup", "postinstall-msi":
+		if err := desktopsvc.ConfigureInstallerHostSetup(*exePath); err != nil {
+			die("service %s: %v", action, err)
+		}
+	case "firewall-cleanup", "preuninstall-msi":
+		if err := desktopsvc.CleanupInstallerHostSetup(); err != nil {
+			die("service %s: %v", action, err)
+		}
+	default:
+		die("unknown service action %q (expected install|ensure|uninstall|start|stop|restart|status)", action)
 	}
-
-	ipcSrv, err := clientipc.StartServer(*cfgDir, core, triggerStop)
-	if err != nil {
-		_ = core.Shutdown(context.Background())
-		die("start daemon IPC: %v", err)
-	}
-	fmt.Fprintf(os.Stderr, "wiretire daemon listening on %s (pid=%d)\n", clientipc.SocketPath(*cfgDir), os.Getpid())
-	go core.RunAutostarts()
-
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	select {
-	case <-sigCh:
-	case <-stopCh:
-	}
-
-	_ = ipcSrv.Close()
-	_ = core.Shutdown(context.Background())
-	fmt.Fprintf(os.Stderr, "wiretire daemon shut down cleanly\n")
 }
 
 func ensureDaemonRunning(ctx context.Context, cfgDir, endpoint, allowedEntries, sysHelperSock string) (*clientipc.Client, error) {
@@ -296,7 +376,7 @@ func ensureDaemonRunning(ctx context.Context, cfgDir, endpoint, allowedEntries, 
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configureDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("spawn wiretire daemon: %w", err)
@@ -321,7 +401,7 @@ func runConnect(args []string) {
 	routeRef := fs.String("route", "", "route_id or route name")
 	rev := fs.Uint64("revision", 0, "optional revision to pin (0 = saved pinned or active)")
 	socksPort := fs.Uint("socks", 0, "run route as local loopback SOCKS5 on 127.0.0.1:<port>")
-	socksAuto := fs.Bool("socks-auto", false, "run route as local SOCKS5 reusing saved port or assigning default >=1081")
+	socksAuto := fs.Bool("socks-auto", false, "run route as local SOCKS5 reusing saved port or assigning default >=23480")
 	systemMode := fs.Bool("system", false, "run route as Linux system VPN via wiretire-syshelper (M09)")
 	replaceMode := fs.Bool("replace", false, "explicitly replace an already-active system VPN route")
 	sysHelperSock := fs.String("sys-helper-socket", defaultSysHelperSocket(), "optional wiretire-syshelper Unix socket path")

@@ -82,8 +82,9 @@ type Options struct {
 	ConfigDir            string
 	EndpointOverride     string
 	AllowedRemoteEntries []string
-	SysHelperSocket      string // optional Linux privileged helper Unix socket for System VPN + marked underlay sockets (M09)
-	CrashAfterStage      string // test-only T18 fault injection: exit(98) after stage (killswitch|tun|routes|dns|replace)
+	SysHelperSocket      string            // optional Linux privileged helper Unix socket for System VPN + marked underlay sockets (M09)
+	SysController        sysvpn.Controller // optional in-process privileged System VPN controller (macOS/Windows/Linux system service)
+	CrashAfterStage      string            // test-only T18 fault injection: exit(98) after stage (killswitch|tun|routes|dns|replace)
 	HealthCheckInterval  time.Duration
 	BaseRetryDelay       time.Duration
 	MaxRetryDelay        time.Duration
@@ -141,7 +142,7 @@ type Core struct {
 	prof      control.ClientProfile
 	endpoint  string
 	runID     string
-	sysHelper *sysvpn.Client
+	sysHelper sysvpn.Controller
 
 	mu            sync.RWMutex
 	localCfg      localConfigFile
@@ -215,7 +216,18 @@ func Open(opts Options) (*Core, error) {
 		localCfg.AllowedRemoteEntries = append([]string(nil), opts.AllowedRemoteEntries...)
 		_ = saveLocalConfig(opts.ConfigDir, localCfg)
 	}
-	if !isAllowedRemoteEndpoint(ep, localCfg.AllowedRemoteEntries) {
+	candidates := prof.CandidateEndpoints(opts.EndpointOverride)
+	anyAllowed := false
+	for _, cand := range candidates {
+		if isAllowedRemoteEndpoint(cand, localCfg.AllowedRemoteEntries) {
+			anyAllowed = true
+			if !isAllowedRemoteEndpoint(ep, localCfg.AllowedRemoteEntries) {
+				ep = cand
+			}
+			break
+		}
+	}
+	if !anyAllowed {
 		return nil, fmt.Errorf("control endpoint %q is not in allowed_remote_entries %v", ep, localCfg.AllowedRemoteEntries)
 	}
 
@@ -223,8 +235,10 @@ func Open(opts Options) (*Core, error) {
 	_, _ = rand.Read(runIDBytes[:])
 	runID := "run-" + hex.EncodeToString(runIDBytes[:])
 
-	var helperCli *sysvpn.Client
-	if opts.SysHelperSocket != "" {
+	var helperCli sysvpn.Controller
+	if opts.SysController != nil {
+		helperCli = opts.SysController
+	} else if opts.SysHelperSocket != "" {
 		helperCli = sysvpn.NewClient(opts.SysHelperSocket)
 	}
 
@@ -286,17 +300,31 @@ func Open(opts Options) (*Core, error) {
 func (c *Core) RunAutostarts() {
 	c.mu.RLock()
 	bindings := sortedBindings(c.localCfg.Bindings)
+	autoModes := make(map[string]RunMode, len(c.localCfg.AutostartModes))
+	for k, v := range c.localCfg.AutostartModes {
+		autoModes[k] = v
+	}
 	desiredSys := c.localCfg.DesiredSystemRouteID
+	ctrlOnline := c.ctrlState == ControlConnected
+	existingRoutes := make(map[string]bool, len(c.routes))
+	for id := range c.routes {
+		existingRoutes[id] = true
+	}
 	c.mu.RUnlock()
 
 	for _, b := range bindings {
+		if ctrlOnline && !existingRoutes[b.RouteID] {
+			continue
+		}
 		shouldStart := b.Autostart || (desiredSys != "" && b.RouteID == desiredSys && b.Mode == model.ModeSystem)
 		if !shouldStart {
 			continue
 		}
 		mode := RunMode(b.Mode)
 		if mode == "" || mode == ModeOff {
-			if b.SocksPort > 0 {
+			if am := autoModes[b.RouteID]; am == ModeSystem || am == ModeSOCKS5 {
+				mode = am
+			} else if b.SocksPort > 0 {
 				mode = ModeSOCKS5
 			} else {
 				mode = ModeVerify
@@ -326,7 +354,10 @@ func (c *Core) getConn() (*grpc.ClientConn, error) {
 	if c.sysHelper != nil {
 		dialFn = c.dialControlUnderlay
 	}
-	cc, _, err := control.DialClientDirEndpointWithDialer(c.opts.ConfigDir, c.endpoint, c.nowFn, dialFn)
+	c.mu.RLock()
+	allowed := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
+	c.mu.RUnlock()
+	cc, _, err := control.DialClientDirAllowedWithDialer(c.opts.ConfigDir, c.opts.EndpointOverride, allowed, c.nowFn, dialFn)
 	if err != nil {
 		return nil, err
 	}
@@ -375,12 +406,53 @@ func (c *Core) refreshRemoteState(ctx context.Context) error {
 	for _, r := range rResp.GetRoutes() {
 		c.routes[r.GetRouteId()] = r
 	}
+	// Prune non-connected local bindings/sessions for routes that were deleted from the control plane.
+	cfgChanged := false
+	var purgeCancels []context.CancelFunc
+	for id := range c.localCfg.Bindings {
+		if _, exists := c.routes[id]; exists {
+			continue
+		}
+		if sess, ok := c.sessions[id]; ok && sess.vpnState == VPNConnected {
+			continue
+		}
+		if sess, ok := c.sessions[id]; ok && sess.cancelRun != nil {
+			purgeCancels = append(purgeCancels, sess.cancelRun)
+		}
+		delete(c.localCfg.Bindings, id)
+		delete(c.localCfg.AutostartModes, id)
+		delete(c.sessions, id)
+		if c.localCfg.DesiredSystemRouteID == id {
+			c.localCfg.DesiredSystemRouteID = ""
+		}
+		if c.localCfg.PrimarySystemRouteID == id {
+			c.localCfg.PrimarySystemRouteID = ""
+		}
+		cfgChanged = true
+	}
+	for id, sess := range c.sessions {
+		if _, exists := c.routes[id]; !exists && sess.vpnState != VPNConnected {
+			if sess.cancelRun != nil {
+				purgeCancels = append(purgeCancels, sess.cancelRun)
+			}
+			delete(c.sessions, id)
+		}
+	}
+	if cfgChanged {
+		_ = saveLocalConfig(c.opts.ConfigDir, c.localCfg)
+	}
 	c.nodes = make(map[string]*pb.Node, len(gResp.GetNodes()))
 	for _, n := range gResp.GetNodes() {
 		c.nodes[n.GetNodeId()] = n
 	}
 	c.observations = append([]*pb.LinkObservation(nil), gResp.GetObservations()...)
 	c.mu.Unlock()
+
+	control.SyncProfileEndpoints(c.opts.ConfigDir, gResp.GetNodes())
+
+	for _, cancelFn := range purgeCancels {
+		cancelFn()
+	}
 
 	c.broadcastSnapshot()
 	return nil
@@ -483,6 +555,7 @@ func (c *Core) applyWatchEvent(ev *pb.WatchChangesEvent) {
 			for _, n := range ev.GetNodes() {
 				c.nodes[n.GetNodeId()] = n
 			}
+			go control.SyncProfileEndpoints(c.opts.ConfigDir, ev.GetNodes())
 		}
 		c.observations = append([]*pb.LinkObservation(nil), ev.GetObservations()...)
 	} else {
@@ -575,23 +648,99 @@ func (c *Core) SetDevicePolicy(policy model.AndroidPolicy) error {
 }
 
 func (c *Core) SetAutostart(ctx context.Context, routeRef string, enabled bool) (model.LocalBinding, error) {
+	return c.ConfigureBinding(ctx, routeRef, nil, "", &enabled)
+}
+
+// SetPrimarySystemRoute designates at most ONE route as the device's Primary OS VPN
+// (pinned at the top of desktop apps and tray menus). Passing an empty routeRef clears the designation
+// and disconnects the route if it was currently connected in system mode.
+func (c *Core) SetPrimarySystemRoute(ctx context.Context, routeRef string) (string, error) {
+	clean := strings.TrimSpace(routeRef)
+	if clean == "" {
+		c.mu.Lock()
+		oldID := c.localCfg.PrimarySystemRouteID
+		c.localCfg.PrimarySystemRouteID = ""
+		var needDisconnect bool
+		if oldID != "" {
+			if sess, ok := c.sessions[oldID]; ok && sess.mode == ModeSystem && sess.vpnState != VPNOff {
+				needDisconnect = true
+			}
+			if c.localCfg.AutostartModes != nil && c.localCfg.AutostartModes[oldID] == ModeSystem {
+				delete(c.localCfg.AutostartModes, oldID)
+			}
+		}
+		err := saveLocalConfig(c.opts.ConfigDir, c.localCfg)
+		c.mu.Unlock()
+		if needDisconnect {
+			_, _ = c.Disconnect(ctx, oldID)
+		} else {
+			c.broadcastSnapshot()
+		}
+		return "", err
+	}
+
+	routeID, err := c.resolveRouteID(ctx, clean)
+	if err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	c.localCfg.PrimarySystemRouteID = routeID
+	err = saveLocalConfig(c.opts.ConfigDir, c.localCfg)
+	c.mu.Unlock()
+	c.broadcastSnapshot()
+	return routeID, err
+}
+
+func (c *Core) controlEndpointPort() uint16 {
+	c.mu.RLock()
+	ep := c.endpoint
+	c.mu.RUnlock()
+	if _, portStr, err := net.SplitHostPort(strings.TrimSpace(ep)); err == nil {
+		var p int
+		if _, serr := fmt.Sscanf(portStr, "%d", &p); serr == nil && p > 0 && p <= 65535 {
+			return uint16(p)
+		}
+	}
+	return 27443
+}
+
+// ConfigureBinding updates local device-specific route settings (SOCKS5 port, preferred autostart mode, and autostart toggle).
+func (c *Core) ConfigureBinding(ctx context.Context, routeRef string, socksPort *uint16, autostartMode RunMode, autostart *bool) (model.LocalBinding, error) {
 	routeID, err := c.resolveRouteID(ctx, routeRef)
 	if err != nil {
 		return model.LocalBinding{}, err
 	}
 	c.mu.Lock()
+	if c.localCfg.AutostartModes == nil {
+		c.localCfg.AutostartModes = make(map[string]RunMode)
+	}
 	b := c.localCfg.Bindings[routeID]
 	b.DeviceID = c.prof.DeviceID
 	b.RouteID = routeID
 	if b.Mode == "" {
 		b.Mode = model.ModeOff
 	}
-	b.Autostart = enabled
+	if socksPort != nil && *socksPort > 0 {
+		b.SocksPort = *socksPort
+	}
+	if autostartMode == ModeSystem || autostartMode == ModeSOCKS5 {
+		c.localCfg.AutostartModes[routeID] = autostartMode
+		if autostartMode == ModeSOCKS5 && b.SocksPort == 0 {
+			b.SocksPort = pickDefaultSocksPort(c.localCfg.Bindings, routeID)
+		}
+	}
+	if autostart != nil {
+		b.Autostart = *autostart
+	}
 	c.localCfg.Bindings[routeID] = b
 	err = saveLocalConfig(c.opts.ConfigDir, c.localCfg)
 	c.mu.Unlock()
 	c.broadcastSnapshot()
 	return b, err
+}
+
+func (c *Core) CanSystemVPN() bool {
+	return c.sysHelper != nil
 }
 
 func (c *Core) ListRoutes(ctx context.Context) ([]*pb.Route, error) {
@@ -945,13 +1094,19 @@ func (c *Core) Connect(ctx context.Context, req ConnectRequest) (RouteSessionSna
 		binding.Autostart = *req.Autostart
 	}
 	binding.PinnedRevision = revNum
+	if c.localCfg.AutostartModes == nil {
+		c.localCfg.AutostartModes = make(map[string]RunMode)
+	}
 	switch mode {
 	case ModeSOCKS5:
 		binding.Mode = model.ModeSOCKS5
 		binding.SocksPort = socksPort
+		c.localCfg.AutostartModes[routeID] = ModeSOCKS5
 	case ModeSystem:
 		binding.Mode = model.ModeSystem
+		c.localCfg.PrimarySystemRouteID = routeID
 		c.localCfg.DesiredSystemRouteID = routeID
+		c.localCfg.AutostartModes[routeID] = ModeSystem
 		c.sysGen++
 	default:
 		binding.Mode = model.ModeOff
@@ -1324,9 +1479,14 @@ func (c *Core) watchActiveTunnel(
 			now := c.nowFn().UTC()
 
 			// Check local lease deadline strictly (NEVER extend locally when Control Plane is unreachable!).
+			// Close the expired tunnel immediately so no packets flow past ValidUntil without authorization,
+			// then return true so sessionSupervisor re-acquires a fresh lease when Control Plane is reachable
+			// (or halts permanently if the device/grant was revoked).
 			if !validUntil.IsZero() && !validUntil.After(now) {
-				c.recordSessionFailure(routeID, gen, VPNError, model.ReasonGrantExpired, "access lease expired while control plane did not renew", true)
-				return false
+				_ = tun.Close()
+				c.clearSessionTunnel(routeID, gen, tun)
+				c.recordSessionFailure(routeID, gen, VPNRetrying, model.ReasonGrantExpired, "access lease expired; renewing with control plane", false)
+				return true
 			}
 
 			// Attempt proactive lease renewal when < 50% lease remains (best-effort if CP is up).
@@ -1579,6 +1739,31 @@ func (c *Core) Status() CoreSnapshot {
 	return c.buildSnapshotLocked()
 }
 
+// PurgeRoute disconnects a route if active and removes all local bindings/session state for it.
+func (c *Core) PurgeRoute(ctx context.Context, routeRef string) {
+	routeID := strings.TrimSpace(routeRef)
+	if routeID == "" {
+		return
+	}
+	_, _ = c.Disconnect(ctx, routeID)
+
+	c.mu.Lock()
+	delete(c.routes, routeID)
+	delete(c.sessions, routeID)
+	delete(c.localCfg.Bindings, routeID)
+	delete(c.localCfg.AutostartModes, routeID)
+	if c.localCfg.DesiredSystemRouteID == routeID {
+		c.localCfg.DesiredSystemRouteID = ""
+	}
+	if c.localCfg.PrimarySystemRouteID == routeID {
+		c.localCfg.PrimarySystemRouteID = ""
+	}
+	_ = saveLocalConfig(c.opts.ConfigDir, c.localCfg)
+	c.mu.Unlock()
+
+	c.broadcastSnapshot()
+}
+
 // WatchState subscribes to CoreSnapshot updates (emitting the current snapshot immediately).
 func (c *Core) WatchState(ctx context.Context) (<-chan CoreSnapshot, func()) {
 	ch := make(chan CoreSnapshot, 32)
@@ -1686,6 +1871,7 @@ func (c *Core) buildSnapshotLocked() CoreSnapshot {
 		ControlLastError:     c.ctrlLastErr,
 		ConfigRevision:       c.configRev,
 		ObservedAt:           c.nowFn().UTC(),
+		PrimarySystemRouteID: c.localCfg.PrimarySystemRouteID,
 		SystemVPNRouteID:     sysRouteID,
 		KillSwitchActive:     c.helperStatus.KillSwitchActive,
 		TrafficBlocked:       c.helperStatus.TrafficBlocked,
@@ -1703,12 +1889,13 @@ func (c *Core) buildSnapshotLocked() CoreSnapshot {
 
 func (c *Core) buildRouteSnapshotLocked(routeID string) RouteSessionSnapshot {
 	snap := RouteSessionSnapshot{
-		RouteID:      routeID,
-		Mode:         ModeOff,
-		DesiredState: DesiredOff,
-		ActualState:  VPNOff,
-		VPNState:     VPNOff,
-		ObservedAt:   c.nowFn().UTC(),
+		RouteID:         routeID,
+		Mode:            ModeOff,
+		DesiredState:    DesiredOff,
+		ActualState:     VPNOff,
+		IsPrimarySystem: c.localCfg.PrimarySystemRouteID != "" && c.localCfg.PrimarySystemRouteID == routeID,
+		VPNState:        VPNOff,
+		ObservedAt:      c.nowFn().UTC(),
 	}
 	if b, ok := c.localCfg.Bindings[routeID]; ok {
 		snap.SocksPort = b.SocksPort
@@ -1717,6 +1904,13 @@ func (c *Core) buildRouteSnapshotLocked(routeID string) RouteSessionSnapshot {
 		if b.Mode != "" {
 			snap.Mode = RunMode(b.Mode)
 		}
+	}
+	if am, ok := c.localCfg.AutostartModes[routeID]; ok {
+		snap.AutostartMode = am
+	} else if snap.Mode == ModeSystem || snap.Mode == ModeSOCKS5 {
+		snap.AutostartMode = snap.Mode
+	} else if snap.SocksPort > 0 {
+		snap.AutostartMode = ModeSOCKS5
 	}
 	var activeRevObj *pb.RouteRevision
 	if r, ok := c.routes[routeID]; ok {

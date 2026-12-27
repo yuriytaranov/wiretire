@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -87,23 +86,53 @@ func probeDNSOverOS(ctx context.Context, dnsServer, domain string) error {
 		return err
 	}
 	defer conn.Close()
+
+	overallDeadline := time.Now().Add(4 * time.Second)
 	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		overallDeadline = dl
 	}
-	if _, err := conn.Write(q); err != nil {
-		return err
-	}
+
 	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return err
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		now := time.Now()
+		if !now.Before(overallDeadline) {
+			if lastErr != nil {
+				return lastErr
+			}
+			return context.DeadlineExceeded
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		tryDeadline := now.Add(450 * time.Millisecond)
+		if overallDeadline.Before(tryDeadline) {
+			tryDeadline = overallDeadline
+		}
+		_ = conn.SetWriteDeadline(tryDeadline)
+		if _, werr := conn.Write(q); werr != nil {
+			lastErr = werr
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+			}
+			continue
+		}
+
+		for {
+			_ = conn.SetReadDeadline(tryDeadline)
+			n, rerr := conn.Read(buf)
+			if rerr != nil {
+				lastErr = rerr
+				break
+			}
+			if n >= 12 && binary.BigEndian.Uint16(buf[0:2]) == txID {
+				return nil
+			}
+		}
 	}
-	if n < 12 || binary.BigEndian.Uint16(buf[0:2]) != txID {
-		return errors.New("invalid DNS probe reply")
-	}
-	return nil
 }
 
 func verifyHTTPOverOS(ctx context.Context, rawURL string) (string, error) {
@@ -274,21 +303,75 @@ func (c *Core) maybeInjectDaemonCrash(stage string) {
 
 func (c *Core) allowedEntriesForHelper(extraEndpoint string) []string {
 	c.mu.RLock()
-	entries := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
+	strictAllowed := append([]string(nil), c.localCfg.AllowedRemoteEntries...)
 	ctrlEP := c.endpoint
+	profEPs := append([]string(nil), c.prof.Endpoints...)
 	c.mu.RUnlock()
 
-	var raw []string
-	raw = append(raw, entries...)
-	if len(raw) == 0 && ctrlEP != "" {
-		raw = append(raw, ctrlEP)
+	extractIPv4 := func(raw string) string {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			return ""
+		}
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		ip, err := sysvpn.ValidateIPv4(host)
+		if err != nil || ip.IsLoopback() {
+			return ""
+		}
+		return ip.String()
 	}
-	if extraEndpoint != "" {
-		if len(entries) == 0 {
-			raw = append(raw, extraEndpoint)
+
+	seen := make(map[string]bool)
+	var out []string
+	addCandidate := func(raw string) {
+		if len(out) >= 8 {
+			return
+		}
+		ipStr := extractIPv4(raw)
+		if ipStr != "" && !seen[ipStr] {
+			seen[ipStr] = true
+			out = append(out, ipStr)
 		}
 	}
-	validated, err := sysvpn.ValidateEntryIPs(raw)
+
+	if len(strictAllowed) > 0 {
+		for _, a := range strictAllowed {
+			addCandidate(a)
+		}
+	} else {
+		addCandidate(extraEndpoint)
+		addCandidate(ctrlEP)
+		for _, ep := range profEPs {
+			addCandidate(ep)
+		}
+		// Last-resort DNS resolution only when profile contained solely hostnames and zero IPv4 literals.
+		if len(out) == 0 {
+			for _, candidate := range append([]string{extraEndpoint, ctrlEP}, profEPs...) {
+				host := strings.TrimSpace(candidate)
+				if h, _, err := net.SplitHostPort(host); err == nil {
+					host = h
+				}
+				if host == "" {
+					continue
+				}
+				rctx, cancel := context.WithTimeout(c.ctx, 1500*time.Millisecond)
+				ips, err := net.DefaultResolver.LookupIP(rctx, "ip4", host)
+				cancel()
+				if err == nil {
+					for _, ip := range ips {
+						addCandidate(ip.String())
+					}
+				}
+				if len(out) > 0 {
+					break
+				}
+			}
+		}
+	}
+
+	validated, err := sysvpn.ValidateEntryIPs(out)
 	if err != nil {
 		return nil
 	}
@@ -369,6 +452,7 @@ func (c *Core) systemSessionSupervisor(
 
 		// Step 1: Arm kill-switch BEFORE changing TUN/routes/DNS (direct egress closed immediately!).
 		helperEntries := c.allowedEntriesForHelper("")
+		ctrlPort := c.controlEndpointPort()
 		ksCtx, ksCancel := context.WithTimeout(ctx, 5*time.Second)
 		ksSt, ksErr := c.sysHelper.PrepareKillSwitch(ksCtx, sysvpn.HelperRequest{
 			RunID:          c.runID,
@@ -377,7 +461,7 @@ func (c *Core) systemSessionSupervisor(
 			Replace:        replaceMode,
 			RouteID:        routeID,
 			AllowedEntries: helperEntries,
-			ControlPort:    7443,
+			ControlPort:    ctrlPort,
 		})
 		ksCancel()
 		if ksErr != nil {
@@ -469,31 +553,29 @@ func (c *Core) systemSessionSupervisor(
 			return
 		}
 
-		// Step 3: Open kernel TUN via helper SCM_RIGHTS and start unprivileged amneziawg-go with MarkedUDPBind.
-		tunCtx, tunCancel := context.WithTimeout(ctx, 5*time.Second)
-		tunFile, tunSt, tunErr := c.sysHelper.OpenTUN(tunCtx, sysvpn.HelperRequest{
-			RunID:      c.runID,
-			Generation: sysGen,
-			RouteID:    routeID,
-			TunnelCIDR: profResp.GetTunnelAddress(),
-			MTU:        awg.DefaultMTU,
-		})
-		tunCancel()
-		if tunErr != nil {
-			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
-				fmt.Sprintf("open system TUN failed: %v", tunErr), true, false)
-			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
-				return
+		// Ensure the route's actual AWG entry IPv4 is also pinned to the physical gateway before 0.0.0.0/1 TUN routes apply.
+		withRouteEntry := c.allowedEntriesForHelper(profResp.GetEntryEndpoint())
+		if len(withRouteEntry) > 0 && strings.Join(withRouteEntry, ",") != strings.Join(helperEntries, ",") {
+			ks2Ctx, ks2Cancel := context.WithTimeout(ctx, 4*time.Second)
+			if ks2St, ks2Err := c.sysHelper.PrepareKillSwitch(ks2Ctx, sysvpn.HelperRequest{
+				RunID:          c.runID,
+				Generation:     sysGen,
+				Takeover:       true,
+				Replace:        true,
+				RouteID:        routeID,
+				AllowedEntries: withRouteEntry,
+				ControlPort:    ctrlPort,
+			}); ks2Err == nil {
+				helperEntries = withRouteEntry
+				c.updateHelperStatus(ks2St)
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
-			continue
+			ks2Cancel()
 		}
-		c.updateHelperStatus(tunSt)
 
+		// Step 3: Open kernel TUN (either via privileged direct controller on macOS/Windows or via
+		// Linux helper SCM_RIGHTS) and start amneziawg-go with MarkedUDPBind.
 		tunCfg, err := buildAWGConfigFromProfile(routeID, privKey, profResp)
 		if err != nil {
-			_ = tunFile.Close()
 			c.recordSystemFailure(routeID, gen, VPNBlocked, model.ReasonInvalidRouteGraph, "invalid_profile", err.Error(), true, true)
 			signalFirst()
 			return
@@ -501,16 +583,73 @@ func (c *Core) systemSessionSupervisor(
 		markedBind := c.newMarkedUDPBindForEntry(profResp.GetEntryEndpoint())
 		tunCfg.CustomBind = markedBind
 
-		awgTun, err := awg.StartTUNFromFile(tunCfg, tunFile)
-		if err != nil {
-			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "awg_start_failed",
-				fmt.Sprintf("start system AWG TUN: %v", err), true, false)
-			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
-				return
+		var awgTun *awg.Tunnel
+		if directCtrl, ok := c.sysHelper.(sysvpn.DirectTUNController); ok && directCtrl.UsesDirectTUN() {
+			tunCfg.InterfaceName = directCtrl.PreferredTUNName()
+			awgTun, err = awg.StartTUN(tunCfg)
+			if err != nil {
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
+					fmt.Sprintf("create direct system TUN failed: %v", err), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
-			continue
+			tunCtx, tunCancel := context.WithTimeout(ctx, 5*time.Second)
+			tunSt, tunErr := directCtrl.ConfigureCreatedTUN(tunCtx, awgTun.InterfaceName(), sysvpn.HelperRequest{
+				RunID:      c.runID,
+				Generation: sysGen,
+				RouteID:    routeID,
+				TunnelCIDR: profResp.GetTunnelAddress(),
+				MTU:        awg.DefaultMTU,
+			})
+			tunCancel()
+			if tunErr != nil {
+				_ = awgTun.Close()
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_config_failed",
+					fmt.Sprintf("configure direct system TUN failed: %v", tunErr), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
+			}
+			c.updateHelperStatus(tunSt)
+		} else {
+			tunCtx, tunCancel := context.WithTimeout(ctx, 5*time.Second)
+			tunFile, tunSt, tunErr := c.sysHelper.OpenTUN(tunCtx, sysvpn.HelperRequest{
+				RunID:      c.runID,
+				Generation: sysGen,
+				RouteID:    routeID,
+				TunnelCIDR: profResp.GetTunnelAddress(),
+				MTU:        awg.DefaultMTU,
+			})
+			tunCancel()
+			if tunErr != nil {
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
+					fmt.Sprintf("open system TUN failed: %v", tunErr), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
+			}
+			c.updateHelperStatus(tunSt)
+			awgTun, err = awg.StartTUNFromFile(tunCfg, tunFile)
+			if err != nil {
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "awg_start_failed",
+					fmt.Sprintf("start system AWG TUN: %v", err), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
+			}
 		}
 		c.maybeInjectDaemonCrash("tun")
 
@@ -574,7 +713,7 @@ func (c *Core) systemSessionSupervisor(
 		}
 
 		// Step 6: Verify BOTH real DNS and data transfer over wt0 BEFORE marking connected!
-		verCtx, verCancel := context.WithTimeout(ctx, 5*time.Second)
+		verCtx, verCancel := context.WithTimeout(ctx, 8*time.Second)
 		egressIP, verErr := sysHandle.Verify(verCtx, profResp.GetDnsServer(), verifyURL)
 		verCancel()
 		if verErr != nil {

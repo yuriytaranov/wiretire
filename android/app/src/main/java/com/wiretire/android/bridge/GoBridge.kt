@@ -39,17 +39,25 @@ object GoBridge {
     @JvmStatic private external fun nativeJoinSubmit(configDir: String, uri: String, deviceId: String): String
     @JvmStatic private external fun nativeJoinComplete(configDir: String): String
     @JvmStatic private external fun nativeGetState(configDir: String): String
+    @JvmStatic private external fun nativeGetCachedState(configDir: String): String
     @JvmStatic private external fun nativePrepareTunnel(configDir: String, routeId: String, revision: Long): String
     @JvmStatic private external fun nativeStartTunnel(configDir: String, routeId: String, revision: Long, tunFd: Int): String
     @JvmStatic private external fun nativeStopTunnel(reason: String): String
+    @JvmStatic private external fun nativeTunnelStats(): String
     @JvmStatic private external fun nativeNotifyNetworkChanged(): String
     @JvmStatic private external fun nativeRouteCheck(configDir: String, routeId: String, revision: Long): String
     @JvmStatic private external fun nativeRouteSave(configDir: String, routeId: String, name: String, relaysCsv: String, exitId: String, allowDirect: Boolean): String
     @JvmStatic private external fun nativeRoutePreparePublish(configDir: String, routeId: String, revision: Long): String
     @JvmStatic private external fun nativeRouteDelete(configDir: String, routeId: String): String
-    @JvmStatic private external fun nativeInviteCreate(configDir: String, userId: String, kind: String, ttlSec: Long): String
+    @JvmStatic private external fun nativeInviteCreate(configDir: String, userId: String, kind: String, ttlSec: Long, endpointOverride: String, targetDeviceId: String): String
     @JvmStatic private external fun nativeApproveEnrollment(configDir: String, enrollmentId: String, fingerprint: String): String
     @JvmStatic private external fun nativeRevokeDevice(configDir: String, deviceId: String, reason: String): String
+    @JvmStatic private external fun nativeDeleteDevice(configDir: String, deviceId: String): String
+    @JvmStatic private external fun nativeUserUpsert(configDir: String, userId: String, role: String, enabled: Boolean): String
+    @JvmStatic private external fun nativeRouteSetGrant(configDir: String, userId: String, routeId: String, granted: Boolean): String
+    @JvmStatic private external fun nativeImportCA(configDir: String, rawContent: String, passphrase: String): String
+    @JvmStatic private external fun nativeRemoveLocalCA(configDir: String): String
+    @JvmStatic private external fun nativeSetControlEndpoint(configDir: String, endpoint: String): String
 
     private fun unwrap(rawJson: String): JSONObject {
         val root = JSONObject(rawJson)
@@ -75,6 +83,9 @@ object GoBridge {
     fun getState(configDir: String): CoreStateSnapshot =
         parseStateSnapshot(unwrap(nativeGetState(configDir)))
 
+    fun getCachedState(configDir: String): CoreStateSnapshot =
+        parseStateSnapshot(unwrap(nativeGetCachedState(configDir)))
+
     fun prepareTunnel(configDir: String, routeId: String, revision: Long = 0L): PreparedTunnel =
         parsePreparedTunnel(unwrap(nativePrepareTunnel(configDir, routeId, revision)))
 
@@ -83,6 +94,21 @@ object GoBridge {
 
     fun stopTunnel(reason: String = "manual") {
         runCatching { unwrap(nativeStopTunnel(reason)) }
+    }
+
+    data class TunnelTrafficStats(
+        val active: Boolean,
+        val rxBytes: Long,
+        val txBytes: Long
+    )
+
+    fun tunnelStats(): TunnelTrafficStats {
+        val data = unwrap(nativeTunnelStats())
+        return TunnelTrafficStats(
+            active = data.optBoolean("active", false),
+            rxBytes = data.optLong("rx_bytes", 0L),
+            txBytes = data.optLong("tx_bytes", 0L)
+        )
     }
 
     fun notifyNetworkChanged() {
@@ -105,8 +131,8 @@ object GoBridge {
         unwrap(nativeRouteDelete(configDir, routeId))
     }
 
-    fun inviteCreate(configDir: String, userId: String, kind: String = "device", ttlSec: Long = 300L): String {
-        val data = unwrap(nativeInviteCreate(configDir, userId, kind, ttlSec))
+    fun inviteCreate(configDir: String, userId: String, kind: String = "device", ttlSec: Long = 900L, endpointOverride: String = "", targetDeviceId: String = ""): String {
+        val data = unwrap(nativeInviteCreate(configDir, userId, kind, ttlSec, endpointOverride, targetDeviceId))
         return data.optString("invite_uri")
     }
 
@@ -116,5 +142,29 @@ object GoBridge {
 
     fun revokeDevice(configDir: String, deviceId: String, reason: String) {
         unwrap(nativeRevokeDevice(configDir, deviceId, reason))
+    }
+
+    fun deleteDevice(configDir: String, deviceId: String) {
+        unwrap(nativeDeleteDevice(configDir, deviceId))
+    }
+
+    fun userUpsert(configDir: String, userId: String, role: String = "user", enabled: Boolean = true) {
+        unwrap(nativeUserUpsert(configDir, userId, role, enabled))
+    }
+
+    fun routeSetGrant(configDir: String, userId: String, routeId: String, granted: Boolean) {
+        unwrap(nativeRouteSetGrant(configDir, userId, routeId, granted))
+    }
+
+    fun importCa(configDir: String, rawContent: String, passphrase: String = "") {
+        unwrap(nativeImportCA(configDir, rawContent, passphrase))
+    }
+
+    fun removeLocalCa(configDir: String) {
+        unwrap(nativeRemoveLocalCA(configDir))
+    }
+
+    fun setControlEndpoint(configDir: String, endpoint: String) {
+        unwrap(nativeSetControlEndpoint(configDir, endpoint))
     }
 }

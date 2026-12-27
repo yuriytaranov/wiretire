@@ -105,6 +105,15 @@ func wt_get_state(configDir *C.char) *C.char {
 	return okJSON(res)
 }
 
+//export wt_get_cached_state
+func wt_get_cached_state(configDir *C.char) *C.char {
+	res, err := androidbridge.Default().GetCachedState(C.GoString(configDir))
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(res)
+}
+
 //export wt_prepare_tunnel
 func wt_prepare_tunnel(configDir, routeID *C.char, revision C.ulonglong) *C.char {
 	res, err := androidbridge.Default().PrepareTunnel(C.GoString(configDir), C.GoString(routeID), uint64(revision))
@@ -127,6 +136,11 @@ func wt_start_tunnel(configDir, routeID *C.char, revision C.ulonglong, tunFD C.i
 func wt_stop_tunnel(reason *C.char) *C.char {
 	androidbridge.Default().StopTunnel(C.GoString(reason))
 	return okJSON(map[string]bool{"stopped": true})
+}
+
+//export wt_tunnel_stats
+func wt_tunnel_stats() *C.char {
+	return okJSON(androidbridge.Default().TunnelStats())
 }
 
 //export wt_notify_network_changed
@@ -180,6 +194,37 @@ func wt_invite_create(configDir, userID, kind *C.char, ttlSec C.longlong) *C.cha
 	return okJSON(map[string]string{"invite_uri": uri})
 }
 
+//export wt_invite_create_with_endpoint
+func wt_invite_create_with_endpoint(configDir, userID, kind *C.char, ttlSec C.longlong, endpointOverride *C.char) *C.char {
+	uri, err := androidbridge.Default().InviteCreateWithEndpoint(
+		C.GoString(configDir),
+		C.GoString(userID),
+		C.GoString(kind),
+		int64(ttlSec),
+		C.GoString(endpointOverride),
+	)
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]string{"invite_uri": uri})
+}
+
+//export wt_invite_create_for_device
+func wt_invite_create_for_device(configDir, userID, kind *C.char, ttlSec C.longlong, endpointOverride, targetDeviceID *C.char) *C.char {
+	uri, err := androidbridge.Default().InviteCreateForDevice(
+		C.GoString(configDir),
+		C.GoString(userID),
+		C.GoString(kind),
+		int64(ttlSec),
+		C.GoString(endpointOverride),
+		C.GoString(targetDeviceID),
+	)
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]string{"invite_uri": uri})
+}
+
 //export wt_approve_enrollment
 func wt_approve_enrollment(configDir, enrollmentID, fingerprint *C.char) *C.char {
 	if err := androidbridge.Default().ApproveEnrollment(C.GoString(configDir), C.GoString(enrollmentID), C.GoString(fingerprint)); err != nil {
@@ -194,6 +239,54 @@ func wt_revoke_device(configDir, deviceID, reason *C.char) *C.char {
 		return errJSON(err)
 	}
 	return okJSON(map[string]bool{"revoked": true})
+}
+
+//export wt_delete_device
+func wt_delete_device(configDir, deviceID *C.char) *C.char {
+	if err := androidbridge.Default().DeleteDevice(C.GoString(configDir), C.GoString(deviceID)); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"deleted": true})
+}
+
+//export wt_user_upsert
+func wt_user_upsert(configDir, userID, role *C.char, enabled C.int) *C.char {
+	if err := androidbridge.Default().UserUpsert(C.GoString(configDir), C.GoString(userID), C.GoString(role), enabled != 0); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"saved": true})
+}
+
+//export wt_route_set_grant
+func wt_route_set_grant(configDir, userID, routeID *C.char, granted C.int) *C.char {
+	if err := androidbridge.Default().RouteSetGrant(C.GoString(configDir), C.GoString(userID), C.GoString(routeID), granted != 0); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"granted": granted != 0})
+}
+
+//export wt_import_ca
+func wt_import_ca(configDir, rawContent, passphrase *C.char) *C.char {
+	if err := androidbridge.Default().ImportCA(C.GoString(configDir), C.GoString(rawContent), C.GoString(passphrase)); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"imported": true})
+}
+
+//export wt_remove_local_ca
+func wt_remove_local_ca(configDir *C.char) *C.char {
+	if err := androidbridge.Default().RemoveLocalCA(C.GoString(configDir)); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"removed": true})
+}
+
+//export wt_set_control_endpoint
+func wt_set_control_endpoint(configDir, endpoint *C.char) *C.char {
+	if err := androidbridge.Default().SetControlEndpoint(C.GoString(configDir), C.GoString(endpoint)); err != nil {
+		return errJSON(err)
+	}
+	return okJSON(map[string]bool{"updated": true})
 }
 
 func main() {}

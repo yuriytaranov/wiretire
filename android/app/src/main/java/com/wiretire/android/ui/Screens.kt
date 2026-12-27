@@ -64,10 +64,23 @@ data class WireTireUiActions(
     val onClearInvitePreview: () -> Unit = {},
     val onSubmitEnrollment: (uri: String, deviceId: String) -> Unit = { _, _ -> },
     val onCheckEnrollmentApproval: () -> Unit = {},
+    val onCreateUser: (userId: String, role: String, routeIds: List<String>) -> Unit = { _, _, _ -> },
+    val onSetUserEnabled: (userId: String, role: String, enabled: Boolean) -> Unit = { _, _, _ -> },
+    val onSetUserRouteGrant: (userId: String, routeId: String, granted: Boolean) -> Unit = { _, _, _ -> },
     val onCreateInvite: (userId: String, kind: String) -> Unit = { _, _ -> },
+    val onCreateInviteWithEndpoint: (userId: String, kind: String, endpointOverride: String) -> Unit = { _, _, _ -> },
+    val onReconnectDevice: (userId: String, deviceId: String) -> Unit = { _, _ -> },
+    val onReconnectDeviceWithEndpoint: (userId: String, deviceId: String, endpointOverride: String) -> Unit = { _, _, _ -> },
     val onClearGeneratedInvite: () -> Unit = {},
+    val onRequestImportCaFile: () -> Unit = {},
+    val onUpdateStagedCaContent: (String) -> Unit = {},
+    val onImportCaKey: (rawContent: String, passphrase: String) -> Unit = { _, _ -> },
+    val onRemoveLocalCa: () -> Unit = {},
+    val onSetControlEndpoint: (String) -> Unit = {},
+    val onSetAutoReconnectOnBoot: (Boolean) -> Unit = {},
     val onApproveEnrollment: (enrollmentId: String, fingerprint: String) -> Unit = { _, _ -> },
     val onRevokeDevice: (deviceId: String) -> Unit = {},
+    val onDeleteDevice: (deviceId: String) -> Unit = {},
     val onResetProfile: () -> Unit = {},
     val onClearBanners: () -> Unit = {},
     val onClearToast: () -> Unit = {},
@@ -79,10 +92,11 @@ fun WireTireApp(
     controller: WireTireController,
     onRequestConnect: (routeId: String, revision: Long) -> Unit,
     onExportAppPolicy: () -> Unit = {},
-    onImportAppPolicy: () -> Unit = {}
+    onImportAppPolicy: () -> Unit = {},
+    onImportCaBackupFile: () -> Unit = {}
 ) {
     val state by controller.ui.collectAsState()
-    val actions = remember(controller, onRequestConnect, onExportAppPolicy, onImportAppPolicy) {
+    val actions = remember(controller, onRequestConnect, onExportAppPolicy, onImportAppPolicy, onImportCaBackupFile) {
         WireTireUiActions(
             onSelectTab = controller::selectTab,
             onOpenOwnerScreen = controller::openOwnerScreen,
@@ -113,10 +127,23 @@ fun WireTireApp(
             onClearInvitePreview = controller::clearInvitePreview,
             onSubmitEnrollment = controller::submitEnrollment,
             onCheckEnrollmentApproval = controller::checkEnrollmentApproval,
-            onCreateInvite = controller::createInvite,
+            onCreateUser = controller::createUser,
+            onSetUserEnabled = controller::setUserEnabled,
+            onSetUserRouteGrant = controller::setUserRouteGrant,
+            onCreateInvite = { uid, kind -> controller.createInvite(uid, kind, "") },
+            onCreateInviteWithEndpoint = { uid, kind, ep -> controller.createInvite(uid, kind, ep) },
+            onReconnectDevice = { uid, devId -> controller.createInvite(uid, "device", "", devId) },
+            onReconnectDeviceWithEndpoint = { uid, devId, ep -> controller.createInvite(uid, "device", ep, devId) },
             onClearGeneratedInvite = controller::clearGeneratedInvite,
+            onRequestImportCaFile = onImportCaBackupFile,
+            onUpdateStagedCaContent = controller::updateStagedCaBackupContent,
+            onImportCaKey = controller::importCaKey,
+            onRemoveLocalCa = controller::removeLocalCaKey,
+            onSetControlEndpoint = controller::setControlEndpoint,
+            onSetAutoReconnectOnBoot = controller::setAutoReconnectOnBoot,
             onApproveEnrollment = controller::approveEnrollment,
             onRevokeDevice = controller::revokeDevice,
+            onDeleteDevice = controller::deleteDevice,
             onResetProfile = controller::resetNetworkProfile,
             onClearBanners = controller::clearBanners,
             onClearToast = controller::clearToast,
@@ -194,9 +221,9 @@ private fun MainTabbedScaffold(
         if (state.isRevoked) {
             emptyList()
         } else if (state.canCreateRoutes) {
-            listOf(AppTab.ROUTES, AppTab.EDITOR, AppTab.APPS)
+            listOf(AppTab.ROUTES, AppTab.EDITOR, AppTab.DEVICES, AppTab.APPS)
         } else {
-            listOf(AppTab.ROUTES, AppTab.APPS)
+            listOf(AppTab.ROUTES, AppTab.DEVICES, AppTab.APPS)
         }
     }
 
@@ -238,6 +265,7 @@ private fun MainTabbedScaffold(
                 when (effectiveTab) {
                     AppTab.ROUTES -> RoutesScreen(state = state, actions = actions)
                     AppTab.EDITOR -> RouteEditorScreen(state = state, actions = actions)
+                    AppTab.DEVICES -> MyDevicesScreen(state = state, actions = actions)
                     AppTab.APPS -> AppsScreen(state = state, actions = actions)
                 }
             }
@@ -268,6 +296,7 @@ private fun WireTireBottomNavBar(
                 val icon = when (tab) {
                     AppTab.ROUTES -> Icons.Outlined.Route
                     AppTab.EDITOR -> Icons.Outlined.Edit
+                    AppTab.DEVICES -> Icons.Outlined.Smartphone
                     AppTab.APPS -> Icons.Outlined.GridView
                 }
                 Column(
@@ -282,7 +311,7 @@ private fun WireTireBottomNavBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(62.dp)
+                            .width(56.dp)
                             .height(32.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(if (isSelected) WtNavPill else Color.Transparent),
@@ -318,16 +347,30 @@ private fun EnrollmentScreen(
     state: UiState,
     actions: WireTireUiActions
 ) {
-    var inviteInput by remember { mutableStateOf("") }
+    var inviteInput by remember { mutableStateOf(state.stagedInviteUri) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var deviceIdInput by remember {
         val rawModel = Build.MODEL?.lowercase()?.replace(Regex("[^a-z0-9]+"), "-")?.trim('-').orEmpty()
         mutableStateOf(if (rawModel.isNotBlank()) "android-$rawModel" else "android-device")
     }
     var fingerprintConfirmed by remember { mutableStateOf(false) }
 
+    LaunchedEffect(state.stagedInviteUri) {
+        if (state.stagedInviteUri.isNotBlank()) {
+            inviteInput = state.stagedInviteUri
+        }
+    }
+
     // Reset explicit confirmation whenever preview disappears or changes
     LaunchedEffect(state.invitePreview?.inviteId, state.invitePreview?.serverFingerprint) {
         fingerprintConfirmed = false
+    }
+
+    LaunchedEffect(state.invitePreview?.inviteId, state.invitePreview?.targetDeviceId) {
+        val presetDev = state.invitePreview?.targetDeviceId?.trim().orEmpty()
+        if (presetDev.isNotEmpty()) {
+            deviceIdInput = presetDev
+        }
     }
 
     Column(
@@ -398,15 +441,20 @@ private fun EnrollmentScreen(
 
         val preview = state.invitePreview
         if (preview == null) {
-            // STEP 1: Invite input + "Проверить"
+            // STEP 1: QR scan OR Invite text input + "Проверить"
             Text(
-                text = "Вставьте одноразовое приглашение от владельца сети и нажмите «Проверить».",
+                text = "Отсканируйте QR-код приглашения с экрана компьютера или вставьте код вручную.",
                 color = WtTextSecondary,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
-            SectionLabel("Приглашение")
+            WireTireGhostButton(
+                text = "Сканировать QR-код",
+                enabled = state.busyMessage == null,
+                onClick = { showQrScanner = true }
+            )
+            SectionLabel("Или код приглашения")
             OutlinedTextField(
                 value = inviteInput,
                 onValueChange = {
@@ -456,7 +504,15 @@ private fun EnrollmentScreen(
 
                     KeyValueRow("Сеть", preview.networkId)
                     KeyValueRow("Пользователь", preview.targetUserId.ifBlank { "—" })
-                    KeyValueRow("Точка входа", preview.endpoint)
+                    if (preview.targetDeviceId.isNotBlank()) {
+                        KeyValueRow("Переподключение", preview.targetDeviceId, valueColor = WtAccent)
+                    }
+                    val epLabel = if (preview.endpoints.size > 1) {
+                        "${preview.endpoint} (+${preview.endpoints.size - 1})"
+                    } else {
+                        preview.endpoint
+                    }
+                    KeyValueRow("Точка входа", epLabel)
                     KeyValueRow(
                         "Действует до",
                         preview.expiresAt,
@@ -541,6 +597,18 @@ private fun EnrollmentScreen(
             )
         }
     }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scannedUri ->
+                showQrScanner = false
+                inviteInput = scannedUri
+                fingerprintConfirmed = false
+                actions.onPreviewInvite(scannedUri)
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
 }
 
 // =========================================================================
@@ -606,7 +674,7 @@ private fun RoutesScreen(
                     containerColor = WtMenuBg,
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    if (state.isOwner && !state.isControlOffline) {
+                    if (state.isOwner) {
                         DropdownMenuItem(
                             text = { Text("Управление сетью", color = WtTextPrimary, fontSize = 15.sp) },
                             leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = WtAccent) },
@@ -789,7 +857,6 @@ private fun RoutesScreen(
                                     subLine = subLine,
                                     toggleEnabled = when {
                                         isActive -> !state.isTunnelTransitioning
-                                        state.isControlOffline -> false
                                         state.isTunnelTransitioning -> false
                                         route.activeRevision <= 0 -> false
                                         else -> true

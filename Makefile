@@ -1,15 +1,24 @@
-.PHONY: help build build-linux-arm64 build-linux-amd64 build-linux-deb build-android-bridge build-android-apk build-darwin-arm64 test test-unit check-secrets lab-up lab-m00 lab-m01 lab-m01-perf lab-m03 lab-m04 lab-m05 lab-m05-recheck lab-vps-bench lab-vps512-bench lab-m06 lab-m07 lab-m08 lab-m09-demo lab-m09 lab-m10 verify-m03 lab-clean proto
+.PHONY: help build install uninstall build-linux-arm64 build-linux-amd64 build-linux-deb build-windows-amd64 build-windows-msi build-macos-pkg build-macos-dmg build-android-bridge build-android-apk build-darwin-arm64 test test-unit check-secrets lab-up lab-m00 lab-m01 lab-m01-perf lab-m03 lab-m04 lab-m05 lab-m05-recheck lab-vps-bench lab-vps512-bench lab-m06 lab-m07 lab-m08 lab-m09-demo lab-m09 lab-m10 verify-m03 lab-clean proto
 
 LIMA_VM ?= wiretire-lab
 BIN_DIR ?= bin
+PREFIX ?= /usr/local
+DESTDIR ?=
 
 help:
 	@echo "WireTire targets:"
 	@echo "  make test-unit          Run unprivileged Go unit tests with -race"
-	@echo "  make build              Build host binaries into ./$(BIN_DIR)"
-	@echo "  make build-linux-arm64  Cross-compile Linux arm64 binaries for Lima lab / arm64 VPS"
-	@echo "  make build-linux-amd64  Cross-compile Linux amd64 binaries for x86_64 VPS"
+	@echo "  make build              Build host binaries (client, GUI, wiretirectl, server) into ./$(BIN_DIR)"
+	@echo "  make install            Install WireTire client/GUI/CLI from source into $(DESTDIR)$(PREFIX)"
+	@echo "  make uninstall          Remove files installed by make install from $(DESTDIR)$(PREFIX)"
+	@echo "  make build-macos-pkg    Build native macOS .pkg installer (system LaunchDaemon + WireTire.app) into ./dist/macos"
+	@echo "  make build-macos-dmg    Build macOS WireTire.app and .dmg image into ./dist/macos"
+	@echo "  make build-windows-msi  Cross-build Windows binaries and .msi installer into ./dist/windows"
+	@echo "  make build-linux-deb    Build Debian/Ubuntu .deb packages (amd64 & arm64) into ./dist/linux"
+	@echo "  make build-linux-arm64  Cross-compile Linux arm64 binaries"
+	@echo "  make build-linux-amd64  Cross-compile Linux amd64 binaries"
 	@echo "  make build-darwin-arm64 Cross-compile macOS arm64 binaries"
+	@echo "  make build-windows-amd64 Cross-compile Windows amd64 binaries"
 	@echo "  make check-secrets      Verify no private keys or secret material in repo/reports"
 	@echo "  make lab-up             Ensure isolated Lima VM ($(LIMA_VM)) is running"
 	@echo "  make lab-m00            Run M00 netns isolation + real AWG TUN verification in Lima"
@@ -33,13 +42,80 @@ build:
 	mkdir -p $(BIN_DIR)
 	go build -o $(BIN_DIR)/wiretire-server ./cmd/wiretire-server
 	go build -o $(BIN_DIR)/wiretire ./cmd/wiretire
+	go build -o $(BIN_DIR)/wiretirectl ./cmd/wiretirectl
+	go build -o $(BIN_DIR)/wiretire-desktop ./cmd/wiretire-desktop
 	go build -o $(BIN_DIR)/wiretire-syshelper ./cmd/wiretire-syshelper
 	go build -o $(BIN_DIR)/wiretire-lab-tool ./cmd/wiretire-lab-tool
+	@if [ "$$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then \
+		swiftc -O -parse-as-library packaging/macos/Sources/*.swift -o $(BIN_DIR)/WireTireMacHost; \
+	fi
+
+install: build install-files
+
+install-files:
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 $(BIN_DIR)/wiretire "$(DESTDIR)$(PREFIX)/bin/wiretire"
+	install -m 0755 $(BIN_DIR)/wiretirectl "$(DESTDIR)$(PREFIX)/bin/wiretirectl"
+	install -m 0755 $(BIN_DIR)/wiretire-desktop "$(DESTDIR)$(PREFIX)/bin/wiretire-desktop"
+	install -m 0755 $(BIN_DIR)/wiretire-server "$(DESTDIR)$(PREFIX)/bin/wiretire-server"
+	@if [ -f "$(BIN_DIR)/WireTireMacHost" ]; then \
+		install -m 0755 $(BIN_DIR)/WireTireMacHost "$(DESTDIR)$(PREFIX)/bin/WireTireMacHost"; \
+	fi
+	@if [ "$$(uname -s)" = "Linux" ]; then \
+		install -d "$(DESTDIR)$(PREFIX)/libexec/wiretire"; \
+		install -m 0755 $(BIN_DIR)/wiretire-syshelper "$(DESTDIR)$(PREFIX)/libexec/wiretire/wiretire-syshelper"; \
+		install -d "$(DESTDIR)$(PREFIX)/share/applications" \
+		           "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps" \
+		           "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/status" \
+		           "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps" \
+		           "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps" \
+		           "$(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps"; \
+		sed 's|/usr/bin/wiretire-desktop|$(PREFIX)/bin/wiretire-desktop|g' packaging/linux/desktop/wiretire.desktop > "$(DESTDIR)$(PREFIX)/share/applications/wiretire.desktop"; \
+		chmod 0644 "$(DESTDIR)$(PREFIX)/share/applications/wiretire.desktop"; \
+		install -m 0644 packaging/linux/desktop/wiretire.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/wiretire.svg"; \
+		install -m 0644 packaging/linux/desktop/wiretire-symbolic.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/wiretire-symbolic.svg"; \
+		install -m 0644 packaging/linux/desktop/wiretire-symbolic.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/status/wiretire-symbolic.svg"; \
+		install -m 0644 packaging/linux/desktop/wiretire-active.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/status/wiretire-active.svg"; \
+		install -m 0644 packaging/linux/desktop/wiretire-48.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/wiretire.png"; \
+		install -m 0644 packaging/linux/desktop/wiretire-128.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/wiretire.png"; \
+		install -m 0644 packaging/linux/desktop/wiretire-256.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/wiretire.png"; \
+		install -d "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.wiretire.plasma/contents/ui"; \
+		install -m 0644 packaging/linux/kde/org.wiretire.plasma/metadata.json "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.wiretire.plasma/metadata.json"; \
+		install -m 0644 packaging/linux/kde/org.wiretire.plasma/contents/ui/main.qml "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.wiretire.plasma/contents/ui/main.qml"; \
+		install -d "$(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/wiretire@wiretire.io"; \
+		install -m 0644 packaging/linux/gnome/wiretire@wiretire.io/metadata.json "$(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/wiretire@wiretire.io/metadata.json"; \
+		install -m 0644 packaging/linux/gnome/wiretire@wiretire.io/extension.js "$(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/wiretire@wiretire.io/extension.js"; \
+	fi
+	@echo "Installed WireTire binaries to $(DESTDIR)$(PREFIX)/bin"
+	@if [ -z "$(DESTDIR)" ]; then \
+		echo "Registering WireTire OS background service (--mode auto: system if root/admin, else user)..."; \
+		"$(PREFIX)/bin/wiretire" service install --mode auto || true; \
+	fi
+
+uninstall:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/wiretire" \
+	      "$(DESTDIR)$(PREFIX)/bin/wiretirectl" \
+	      "$(DESTDIR)$(PREFIX)/bin/wiretire-desktop" \
+	      "$(DESTDIR)$(PREFIX)/bin/wiretire-server" \
+	      "$(DESTDIR)$(PREFIX)/bin/WireTireMacHost" \
+	      "$(DESTDIR)$(PREFIX)/libexec/wiretire/wiretire-syshelper" \
+	      "$(DESTDIR)$(PREFIX)/share/applications/wiretire.desktop" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/wiretire.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/wiretire-symbolic.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/status/wiretire-symbolic.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/status/wiretire-active.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/wiretire.png" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/wiretire.png" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/wiretire.png"
+	rm -rf "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.wiretire.plasma" \
+	       "$(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/wiretire@wiretire.io"
 
 build-linux-arm64:
 	mkdir -p $(BIN_DIR)/linux-arm64
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-server ./cmd/wiretire-server
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-desktop ./cmd/wiretire-desktop
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
 
@@ -47,8 +123,29 @@ build-linux-amd64:
 	mkdir -p $(BIN_DIR)/linux-amd64
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-server ./cmd/wiretire-server
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-desktop ./cmd/wiretire-desktop
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-syshelper ./cmd/wiretire-syshelper
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-lab-tool ./cmd/wiretire-lab-tool
+
+build-windows-amd64:
+	mkdir -p $(BIN_DIR)/windows-amd64
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o $(BIN_DIR)/windows-amd64/wiretire.exe ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o $(BIN_DIR)/windows-amd64/wiretirectl.exe ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o $(BIN_DIR)/windows-amd64/wiretire-desktop.exe ./cmd/wiretire-desktop
+	go run ./packaging/icons/gen.go --windows-ico $(BIN_DIR)/windows-amd64/wiretire.ico --windows-msi-bitmaps $(BIN_DIR)/windows-amd64
+
+build-macos-pkg:
+	chmod +x packaging/macos/build-pkg.sh
+	bash packaging/macos/build-pkg.sh
+
+build-macos-dmg:
+	chmod +x packaging/macos/build-dmg.sh
+	bash packaging/macos/build-dmg.sh
+
+build-windows-msi: build-windows-amd64 lab-up
+	chmod +x packaging/windows/build-msi.sh
+	limactl shell $(LIMA_VM) -- bash -lc 'if ! command -v wixl >/dev/null 2>&1 || ! command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y --no-install-recommends wixl msitools g++-mingw-w64-x86-64-posix; fi && bash "$(CURDIR)/packaging/windows/build-msi.sh"'
 
 build-linux-deb: build-linux-amd64 build-linux-arm64 lab-up
 	chmod +x packaging/linux/build-deb.sh
@@ -59,6 +156,8 @@ build-android-bridge:
 	bash packaging/android/build-bridge.sh
 
 build-android-apk: build-android-bridge
+	@export JAVA_HOME="$${JAVA_HOME:-$$( [ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ] && echo /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home || echo "" )}"; \
+	export ANDROID_SDK_ROOT="$${ANDROID_SDK_ROOT:-$$( [ -d /opt/homebrew/share/android-commandlinetools ] && echo /opt/homebrew/share/android-commandlinetools || echo "$$HOME/Library/Android/sdk" )}"; \
 	cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 	mkdir -p dist/android
 	cp android/app/build/outputs/apk/debug/app-debug.apk dist/android/wiretire-android-0.1.0-debug.apk
@@ -67,6 +166,8 @@ build-darwin-arm64:
 	mkdir -p $(BIN_DIR)/darwin-arm64
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-server ./cmd/wiretire-server
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-desktop ./cmd/wiretire-desktop
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
 
@@ -130,6 +231,10 @@ lab-m09: build-linux-arm64 lab-up
 
 lab-m10: build-linux-arm64 lab-up
 	limactl shell $(LIMA_VM) -- sudo bash "$(CURDIR)/test/lab/netns/m10_verify.sh"
+
+lab-desktop-linux: build-linux-deb
+	chmod +x test/lab/netns/desktop_linux_verify.sh
+	limactl shell $(LIMA_VM) -- sudo bash "$(CURDIR)/test/lab/netns/desktop_linux_verify.sh"
 
 verify-m03: build
 	bash test/m03_cli_verify.sh

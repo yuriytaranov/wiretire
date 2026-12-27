@@ -494,6 +494,7 @@ const (
 	DevicesService_RevokeDevice_FullMethodName      = "/wiretire.v1.DevicesService/RevokeDevice"
 	DevicesService_RenewIdentity_FullMethodName     = "/wiretire.v1.DevicesService/RenewIdentity"
 	DevicesService_ReauthorizeDevice_FullMethodName = "/wiretire.v1.DevicesService/ReauthorizeDevice"
+	DevicesService_DeleteDevice_FullMethodName      = "/wiretire.v1.DevicesService/DeleteDevice"
 )
 
 // DevicesServiceClient is the client API for DevicesService service.
@@ -505,6 +506,7 @@ type DevicesServiceClient interface {
 	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
 	RenewIdentity(ctx context.Context, in *RenewIdentityRequest, opts ...grpc.CallOption) (*RenewIdentityResponse, error)
 	ReauthorizeDevice(ctx context.Context, in *ReauthorizeDeviceRequest, opts ...grpc.CallOption) (*ReauthorizeDeviceResponse, error)
+	DeleteDevice(ctx context.Context, in *DeleteDeviceRequest, opts ...grpc.CallOption) (*DeleteDeviceResponse, error)
 }
 
 type devicesServiceClient struct {
@@ -565,6 +567,16 @@ func (c *devicesServiceClient) ReauthorizeDevice(ctx context.Context, in *Reauth
 	return out, nil
 }
 
+func (c *devicesServiceClient) DeleteDevice(ctx context.Context, in *DeleteDeviceRequest, opts ...grpc.CallOption) (*DeleteDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteDeviceResponse)
+	err := c.cc.Invoke(ctx, DevicesService_DeleteDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DevicesServiceServer is the server API for DevicesService service.
 // All implementations must embed UnimplementedDevicesServiceServer
 // for forward compatibility.
@@ -574,6 +586,7 @@ type DevicesServiceServer interface {
 	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
 	RenewIdentity(context.Context, *RenewIdentityRequest) (*RenewIdentityResponse, error)
 	ReauthorizeDevice(context.Context, *ReauthorizeDeviceRequest) (*ReauthorizeDeviceResponse, error)
+	DeleteDevice(context.Context, *DeleteDeviceRequest) (*DeleteDeviceResponse, error)
 	mustEmbedUnimplementedDevicesServiceServer()
 }
 
@@ -598,6 +611,9 @@ func (UnimplementedDevicesServiceServer) RenewIdentity(context.Context, *RenewId
 }
 func (UnimplementedDevicesServiceServer) ReauthorizeDevice(context.Context, *ReauthorizeDeviceRequest) (*ReauthorizeDeviceResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReauthorizeDevice not implemented")
+}
+func (UnimplementedDevicesServiceServer) DeleteDevice(context.Context, *DeleteDeviceRequest) (*DeleteDeviceResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteDevice not implemented")
 }
 func (UnimplementedDevicesServiceServer) mustEmbedUnimplementedDevicesServiceServer() {}
 func (UnimplementedDevicesServiceServer) testEmbeddedByValue()                        {}
@@ -710,6 +726,24 @@ func _DevicesService_ReauthorizeDevice_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DevicesService_DeleteDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DevicesServiceServer).DeleteDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DevicesService_DeleteDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DevicesServiceServer).DeleteDevice(ctx, req.(*DeleteDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DevicesService_ServiceDesc is the grpc.ServiceDesc for DevicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -736,6 +770,10 @@ var DevicesService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReauthorizeDevice",
 			Handler:    _DevicesService_ReauthorizeDevice_Handler,
+		},
+		{
+			MethodName: "DeleteDevice",
+			Handler:    _DevicesService_DeleteDevice_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

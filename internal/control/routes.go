@@ -22,7 +22,7 @@ import (
 const (
 	defaultRelayPortStart uint16 = 20000
 	defaultRelayPortEnd   uint16 = 29999
-	defaultExitAWGPort    uint16 = 51820
+	defaultExitAWGPort    uint16 = 24782
 	DefaultPeerLeaseTTL          = 1 * time.Hour
 )
 
@@ -739,12 +739,29 @@ func (s *Server) GetPreparedProfile(ctx context.Context, req *pb.GetPreparedProf
 			return nil, status.Errorf(codes.Internal, "marshal upsert_peer: %v", err)
 		}
 		if _, err := s.applyStoreCommand(ctx, cmd); err != nil {
-			return nil, err
-		}
-
-		// Push peer immediately to Exit node so client handshake succeeds without waiting for poll!
-		if err := s.pushPeerToExit(ctx, exitNode, peer, false); err != nil {
-			return nil, status.Errorf(codes.Unavailable, "%s: failed to configure peer on exit %q: %v", model.ReasonExitUnreachable, exitNode.NodeID, err)
+			// If Raft quorum is temporarily unavailable during a proactive lease renewal window,
+			// serve the existing still-valid peer without extending its original ValidUntil deadline.
+			// Note: Do NOT swallow NOT_LEADER errors here when a Raft leader exists — returning NOT_LEADER
+			// lets the client's LeaderChannel interceptor forward the renewal to the active Raft leader!
+			if peerInSubnet && existingPeer.PublicAWGKey == req.GetClientPublicAwgKey() && existingPeer.ValidUntil.After(now) &&
+				status.Code(err) == codes.Unavailable {
+				peer = existingPeer
+			} else {
+				return nil, err
+			}
+		} else {
+			// Push peer immediately to Exit node so client handshake succeeds without waiting for poll!
+			// In a multi-node Raft cluster where CmdUpsertPeer already committed, if direct unicast TCP
+			// from Leader to Exit fails (e.g. asymmetric WAN filter while Raft replicates via intermediate peer),
+			// log a warning and still return the profile so the client can attempt its end-to-end AWG handshake.
+			if err := s.pushPeerToExit(ctx, exitNode, peer, false); err != nil {
+				if _, isCluster := s.clusterStore(); isCluster && exitNode.NodeID != s.meta.NodeID {
+					s.logger.Warn("direct SyncPeer push to exit failed after Raft commit; relying on Raft state replication",
+						"exit_id", exitNode.NodeID, "device_id", caller.DeviceID, "err", err)
+				} else {
+					return nil, status.Errorf(codes.Unavailable, "%s: failed to configure peer on exit %q: %v", model.ReasonExitUnreachable, exitNode.NodeID, err)
+				}
+			}
 		}
 	}
 

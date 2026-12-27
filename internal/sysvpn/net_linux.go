@@ -131,12 +131,16 @@ func isInterfaceUp(name string) bool {
 //   direct egress remains closed.
 func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowTUN bool) error {
 	if controlPort == 0 {
-		controlPort = 7443
+		controlPort = 27443
 	}
 	if len(allowedEntries) == 0 {
 		return errors.New("cannot arm kill-switch without explicit allowed entry IPs")
 	}
 	entrySet := strings.Join(allowedEntries, ", ")
+	ctrlPorts := fmt.Sprintf("%d, 7443, 27443", controlPort)
+	if controlPort == 7443 || controlPort == 27443 {
+		ctrlPorts = "7443, 27443"
+	}
 
 	var b strings.Builder
 	// Atomically ensure table exists, flush ONLY our own table (NEVER global ruleset!), then load rules.
@@ -146,7 +150,7 @@ func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries 
 	fmt.Fprintf(&b, "  chain output {\n")
 	fmt.Fprintf(&b, "    type filter hook output priority -10; policy drop;\n")
 	fmt.Fprintf(&b, "    oifname \"lo\" accept\n")
-	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } tcp dport %d accept\n", fwmark, entrySet, controlPort)
+	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } tcp dport { %s } accept\n", fwmark, entrySet, ctrlPorts)
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } udp dport 20000-29999 accept\n", fwmark, entrySet)
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } udp dport 51820 accept\n", fwmark, entrySet)
 	if allowTUN && tunName != "" {

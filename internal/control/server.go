@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,6 +122,9 @@ type Server struct {
 	watchCancel context.CancelFunc
 	grpcServer  *grpc.Server
 	listener    net.Listener
+
+	// Optional test hook for simulating blocked direct node->leader TCP links on asymmetric WANs.
+	leaderTCPDial func(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error)
 }
 
 // NewServer loads an initialized server directory and configures dynamic bootstrap/mTLS gRPC serving.
@@ -745,15 +749,30 @@ func (s *Server) BootstrapOwner(ctx context.Context, req *pb.BootstrapOwnerReque
 
 func (s *Server) CreateInvite(ctx context.Context, req *pb.CreateInviteRequest) (*pb.CreateInviteResponse, error) {
 	caller, _ := callerFromContext(ctx)
-	if !caller.IsOwner() {
-		return nil, status.Error(codes.PermissionDenied, "only owner may create invites")
+	if caller.Kind != CallerDevice {
+		return nil, status.Error(codes.PermissionDenied, "only authenticated user or owner devices may create invites")
 	}
 	kind := model.InviteKind(req.GetInviteKind())
 	if kind != model.InviteDevice && kind != model.InviteNode {
 		return nil, status.Errorf(codes.InvalidArgument, "invite_kind must be %q or %q", model.InviteDevice, model.InviteNode)
 	}
-	if kind == model.InviteDevice && req.GetTargetUserId() == "" {
-		return nil, status.Error(codes.InvalidArgument, "target_user_id is required for device invite")
+	targetUserID := strings.TrimSpace(req.GetTargetUserId())
+	if kind == model.InviteNode {
+		if !caller.IsOwner() {
+			return nil, status.Error(codes.PermissionDenied, "only owner may create node invites")
+		}
+	} else {
+		// Device invite: regular users may create invites strictly for their own user_id;
+		// owner may create device invites for themselves (when omitted) or any target_user_id.
+		if targetUserID == "" && !caller.IsOwner() {
+			targetUserID = caller.UserID
+		}
+		if targetUserID == "" {
+			return nil, status.Error(codes.InvalidArgument, "target_user_id is required for device invite")
+		}
+		if !caller.IsOwner() && targetUserID != caller.UserID {
+			return nil, status.Error(codes.PermissionDenied, "regular user may only create device invites for themselves")
+		}
 	}
 
 	ttl := time.Duration(req.GetTtlNs())
@@ -794,7 +813,7 @@ func (s *Server) CreateInvite(ctx context.Context, req *pb.CreateInviteRequest) 
 		Invite: model.Invite{
 			InviteID:        inviteID,
 			Kind:            kind,
-			TargetUserID:    req.GetTargetUserId(),
+			TargetUserID:    targetUserID,
 			TokenHashSHA256: tokenHash,
 			ExpiresAt:       expiresAt,
 		},
@@ -1337,6 +1356,59 @@ func (s *Server) RevokeDevice(ctx context.Context, req *pb.RevokeDeviceRequest) 
 	)
 
 	return &pb.RevokeDeviceResponse{
+		Ack: &pb.WriteAck{
+			RequestId:         res.RequestID,
+			CommittedRevision: res.CommittedRevision,
+			Deduplicated:      res.Deduplicated,
+			ApplyState:        pb.ApplyResultCode_APPLY_RESULT_CODE_APPLIED,
+		},
+	}, nil
+}
+
+func (s *Server) DeleteDevice(ctx context.Context, req *pb.DeleteDeviceRequest) (*pb.DeleteDeviceResponse, error) {
+	caller, _ := callerFromContext(ctx)
+	if !caller.IsOwner() && !caller.IsUser() {
+		return nil, status.Error(codes.PermissionDenied, "authenticated device required")
+	}
+	devID := strings.TrimSpace(req.GetDeviceId())
+	if devID == "" {
+		return nil, status.Error(codes.InvalidArgument, "device_id is required")
+	}
+	st := s.store.State()
+	dev, ok := st.Devices[devID]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "device %q not found", devID)
+	}
+	if !caller.IsOwner() && dev.UserID != caller.UserID {
+		return nil, status.Error(codes.PermissionDenied, "regular users may only delete their own revoked devices")
+	}
+	if dev.State != model.DeviceRevoked {
+		return nil, status.Errorf(codes.FailedPrecondition, "device %q must be revoked before deletion", devID)
+	}
+
+	hdr := req.GetHeader()
+	reqID := hdr.GetRequestId()
+	if reqID == "" {
+		reqID, _ = pki.GenerateRandomID("deldev")
+	}
+	checkRev := hdr != nil && hdr.GetExpectedRevision() > 0
+
+	cmd, err := state.MakeCommand(s.meta.NetworkID, caller.ActorID(), reqID, hdr.GetExpectedRevision(), checkRev, s.now(), state.CmdDeleteDevice, state.DeleteDevicePayload{
+		DeviceID: devID,
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "marshal delete_device cmd: %v", err)
+	}
+	res, err := s.applyStoreCommand(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	s.logger.Info("revoked device deleted",
+		"device_id", devID,
+		"deleted_by", caller.UserID,
+		"config_revision", res.CommittedRevision,
+	)
+	return &pb.DeleteDeviceResponse{
 		Ack: &pb.WriteAck{
 			RequestId:         res.RequestID,
 			CommittedRevision: res.CommittedRevision,

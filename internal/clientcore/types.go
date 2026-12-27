@@ -82,6 +82,8 @@ type RouteSessionSnapshot struct {
 	SocksPort             uint16        `json:"socks_port,omitempty"`
 	SocksAddr             string        `json:"socks_addr,omitempty"`
 	Autostart             bool          `json:"autostart"`
+	AutostartMode         RunMode       `json:"autostart_mode,omitempty"`
+	IsPrimarySystem       bool          `json:"is_primary_system,omitempty"`
 	VPNState              VPNState      `json:"vpn_state"`
 	TrafficBlocked        bool          `json:"traffic_blocked"`
 	BlockReason           string        `json:"block_reason,omitempty"`
@@ -121,6 +123,7 @@ type CoreSnapshot struct {
 	ControlLastError     string                   `json:"control_last_error,omitempty"`
 	ConfigRevision       uint64                   `json:"config_revision"`
 	ObservedAt           time.Time                `json:"observed_at"`
+	PrimarySystemRouteID string                   `json:"primary_system_route_id,omitempty"`
 	SystemVPNRouteID     string                   `json:"system_vpn_route_id,omitempty"`
 	KillSwitchActive     bool                     `json:"kill_switch_active"`
 	TrafficBlocked       bool                     `json:"traffic_blocked"`
@@ -140,7 +143,7 @@ type ConnectRequest struct {
 	RouteRef      string        `json:"route_ref"`               // route_id or route name
 	Revision      uint64        `json:"revision,omitempty"`      // 0 = pinned or active revision
 	Mode          RunMode       `json:"mode,omitempty"`          // "verify" (M07), "socks5" (M08), or "system" (M09)
-	SocksPort     uint16        `json:"socks_port,omitempty"`    // 0 = reuse saved port or assign default >= 1081
+	SocksPort     uint16        `json:"socks_port,omitempty"`    // 0 = reuse saved port or assign default >= 23480
 	Replace       bool          `json:"replace,omitempty"`       // explicit replacement of active system VPN route
 	Autostart     *bool         `json:"autostart,omitempty"`     // optional update to local autostart flag
 	VerifyURL     string        `json:"verify_url,omitempty"`    // optional controlled HTTP URL inside tunnel

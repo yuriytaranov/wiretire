@@ -101,7 +101,7 @@ mkdir -p "${W}"
 # 1. Start controlled services:
 # - Behind Exits (wt-target 203.0.113.10): HTTP echo (:8080) + two distinct exit-only DNS servers:
 #   - 203.0.113.10:53 (ExitA Exit DNS: knows sg-secret.lab.test=203.0.113.10, echo.lab.test=203.0.113.10)
-#   - 203.0.113.11:53 (Netherlands Exit DNS: knows exit-b-secret.lab.test=203.0.113.10, echo.lab.test=203.0.113.10)
+#   - 203.0.113.11:53 (Exit B DNS: knows exit-b-secret.lab.test=203.0.113.10, echo.lab.test=203.0.113.10)
 # - Normal non-VPN WAN service (wt-wan 10.250.0.1:8090): proves non-proxied requests keep normal lab client path!
 ip -n wt-target addr add 203.0.113.11/24 dev br-egress
 ip netns exec wt-target "${TOOL}" echo --listen 203.0.113.10:8080 --id protected-exit.lab.test >"${LAB_DIR}/logs/echo.log" 2>&1 &

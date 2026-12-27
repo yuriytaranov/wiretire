@@ -34,7 +34,7 @@ type Options struct {
 	RelayBindIP      string // IP to bind managed UDP relay listeners on (e.g. "192.0.2.11")
 	EnableExit       bool
 	ExitInterface    string   // e.g. "awg0"
-	ExitListenPort   uint16   // e.g. 51820
+	ExitListenPort   uint16   // e.g. 24782
 	ExitTunnelCIDR   string   // e.g. "10.99.0.1/16" (defaults to 10.99.0.1/16 when EnableExit is true)
 	ExitDNSServer    string   // IPv4 DNS advertised to clients ("auto" or Exit TUN IP runs built-in Exit DNS forwarder)
 	ExitDNSUpstreams []string // optional upstream resolvers for built-in Exit DNS forwarder
@@ -113,7 +113,7 @@ func Start(opts Options) (*Executor, error) {
 		opts.ExitInterface = "awg0"
 	}
 	if opts.ExitListenPort == 0 {
-		opts.ExitListenPort = 51820
+		opts.ExitListenPort = 24782
 	}
 	if opts.EnableExit {
 		if opts.ExitTunnelCIDR == "" {

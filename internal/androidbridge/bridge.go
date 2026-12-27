@@ -26,6 +26,7 @@ import (
 	"wiretire/internal/control"
 	"wiretire/internal/model"
 	"wiretire/internal/pki"
+	"wiretire/internal/state"
 )
 
 // ProtectFunc calls Android VpnService.protect(fd) BEFORE socket connect/bind.
@@ -112,11 +113,13 @@ func (e *Engine) Init(configDir string, allowedEntriesCSV string) error {
 // --- JSON DTOs for Kotlin UI ---
 
 type InvitePreview struct {
-	NetworkID         string `json:"network_id"`
-	InviteID          string `json:"invite_id"`
-	Kind              string `json:"kind"`
-	TargetUserID      string `json:"target_user_id"`
-	Endpoint          string `json:"endpoint"`
+	NetworkID         string   `json:"network_id"`
+	InviteID          string   `json:"invite_id"`
+	Kind              string   `json:"kind"`
+	TargetUserID      string   `json:"target_user_id"`
+	TargetDeviceID    string   `json:"target_device_id,omitempty"`
+	Endpoint          string   `json:"endpoint"`
+	Endpoints         []string `json:"endpoints,omitempty"`
 	ServerFingerprint string `json:"server_fingerprint"`
 	ExpiresAt         string `json:"expires_at"`
 	Expired           bool   `json:"expired"`
@@ -190,6 +193,19 @@ type DeviceDTO struct {
 	ExpiresAt      string `json:"expires_at"`
 }
 
+type UserDTO struct {
+	UserID  string `json:"user_id"`
+	Role    string `json:"role"`
+	Enabled bool   `json:"enabled"`
+}
+
+type GrantDTO struct {
+	PrincipalID string   `json:"principal_id"`
+	RouteID     string   `json:"route_id"`
+	Permissions []string `json:"permissions"`
+	ExpiresAt   string   `json:"expires_at,omitempty"`
+}
+
 type PendingEnrollmentDTO struct {
 	EnrollmentID         string `json:"enrollment_id"`
 	Kind                 string `json:"kind"`
@@ -235,6 +251,8 @@ type StateSnapshot struct {
 	Routes             []RouteDTO             `json:"routes"`
 	Observations       []ObservationDTO       `json:"observations"`
 	Devices            []DeviceDTO            `json:"devices"`
+	Users              []UserDTO              `json:"users"`
+	Grants             []GrantDTO             `json:"grants"`
 	PendingEnrollments []PendingEnrollmentDTO `json:"pending_enrollments"`
 }
 
@@ -289,7 +307,9 @@ func (e *Engine) ParseInvite(rawURI string) (*InvitePreview, error) {
 		InviteID:          b.InviteID,
 		Kind:              b.Kind,
 		TargetUserID:      b.TargetUserID,
+		TargetDeviceID:    b.TargetDeviceID,
 		Endpoint:          b.Endpoint,
+		Endpoints:         b.AllEndpoints(),
 		ServerFingerprint: b.ServerFingerprint,
 		ExpiresAt:         b.ExpiresAt.UTC().Format(time.RFC3339),
 		Expired:           !b.ExpiresAt.IsZero() && time.Now().UTC().After(b.ExpiresAt),
@@ -316,12 +336,19 @@ func (e *Engine) JoinSubmit(configDir, rawURI, deviceID string) (*JoinSubmitResu
 	if err != nil {
 		return nil, err
 	}
-	// Pin entry host from the invite so this Android client NEVER dials a foreign leader/Exit directly (M12.4)!
-	entryHost := hostOf(bundle.Endpoint)
-	if entryHost != "" {
-		_ = saveAllowedEntries(configDir, []string{entryHost})
+	// Pin entry host(s) from the invite so this Android client only dials invited cluster controller hosts (M12.4)!
+	var allowedHosts []string
+	seenHosts := make(map[string]bool)
+	for _, ep := range bundle.AllEndpoints() {
+		if h := hostOf(ep); h != "" && !seenHosts[h] {
+			seenHosts[h] = true
+			allowedHosts = append(allowedHosts, h)
+		}
+	}
+	if len(allowedHosts) > 0 {
+		_ = saveAllowedEntries(configDir, allowedHosts)
 		e.mu.Lock()
-		e.allowedEntries = []string{entryHost}
+		e.allowedEntries = allowedHosts
 		e.mu.Unlock()
 	}
 	return &JoinSubmitResult{
@@ -350,8 +377,16 @@ func (e *Engine) JoinComplete(configDir string) (*JoinCompleteResult, error) {
 		res.UserID = prof.UserID
 		res.DeviceID = prof.DeviceID
 		res.Endpoint = prof.Endpoint
-		if h := hostOf(prof.Endpoint); h != "" {
-			_ = saveAllowedEntries(configDir, []string{h})
+		var allowedHosts []string
+		seenHosts := make(map[string]bool)
+		for _, ep := range prof.CandidateEndpoints("") {
+			if h := hostOf(ep); h != "" && !seenHosts[h] {
+				seenHosts[h] = true
+				allowedHosts = append(allowedHosts, h)
+			}
+		}
+		if len(allowedHosts) > 0 {
+			_ = saveAllowedEntries(configDir, allowedHosts)
 		}
 		e.resetConn()
 	}
@@ -399,8 +434,15 @@ func (e *Engine) dialControl(configDir string) (*grpc.ClientConn, control.Client
 		return nil, control.ClientProfile{}, err
 	}
 	allowed := e.getAllowedEntries(configDir, prof)
-	if !endpointAllowed(prof.Endpoint, allowed) {
-		return nil, control.ClientProfile{}, fmt.Errorf("control endpoint %q blocked by allowed_entries %v", prof.Endpoint, allowed)
+	anyAllowed := false
+	for _, ep := range prof.CandidateEndpoints("") {
+		if endpointAllowed(ep, allowed) {
+			anyAllowed = true
+			break
+		}
+	}
+	if !anyAllowed {
+		return nil, control.ClientProfile{}, fmt.Errorf("control endpoints %v blocked by allowed_entries %v", prof.CandidateEndpoints(""), allowed)
 	}
 
 	e.mu.Lock()
@@ -413,7 +455,7 @@ func (e *Engine) dialControl(configDir string) (*grpc.ClientConn, control.Client
 	e.mu.Unlock()
 
 	dialFn := newProtectedDialer(pfn)
-	cc, _, err := control.DialClientDirEndpointWithDialer(configDir, prof.Endpoint, nil, dialFn)
+	cc, _, err := control.DialClientDirAllowedWithDialer(configDir, "", allowed, nil, dialFn)
 	if err != nil {
 		return nil, control.ClientProfile{}, err
 	}
@@ -438,6 +480,8 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 		Routes:             []RouteDTO{},
 		Observations:       []ObservationDTO{},
 		Devices:            []DeviceDTO{},
+		Users:              []UserDTO{},
+		Grants:             []GrantDTO{},
 		PendingEnrollments: []PendingEnrollmentDTO{},
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "ca.key")); err == nil {
@@ -539,6 +583,37 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 	sort.Slice(snap.Routes, func(i, j int) bool { return snap.Routes[i].RouteID < snap.Routes[j].RouteID })
 
 	if gResp, gErr := pb.NewTopologyServiceClient(cc).GetGraph(ctx, &pb.GetGraphRequest{}); gErr == nil {
+		control.SyncProfileEndpoints(configDir, gResp.GetNodes())
+		// When enrolled via a multi-node invite (len(AllowedEntries) > 1), keep AllowedEntries synced
+		// with newly joined controller nodes while preserving single-host pinning when only 1 host is pinned.
+		if len(snap.AllowedEntries) > 1 {
+			seenHosts := make(map[string]bool, len(snap.AllowedEntries))
+			mergedHosts := append([]string(nil), snap.AllowedEntries...)
+			for _, h := range mergedHosts {
+				seenHosts[strings.ToLower(strings.TrimSpace(h))] = true
+			}
+			added := false
+			for _, n := range gResp.GetNodes() {
+				if !n.GetEnabled() || (n.GetCapabilities() != nil && !n.GetCapabilities().GetController()) {
+					continue
+				}
+				for _, ep := range n.GetEndpoints() {
+					h := strings.ToLower(hostOf(ep))
+					if h != "" && !seenHosts[h] {
+						seenHosts[h] = true
+						mergedHosts = append(mergedHosts, hostOf(ep))
+						added = true
+					}
+				}
+			}
+			if added {
+				_ = saveAllowedEntries(configDir, mergedHosts)
+				e.mu.Lock()
+				e.allowedEntries = mergedHosts
+				e.mu.Unlock()
+				snap.AllowedEntries = mergedHosts
+			}
+		}
 		for _, n := range gResp.GetNodes() {
 			snap.Nodes = append(snap.Nodes, NodeDTO{
 				NodeID:         n.GetNodeId(),
@@ -580,12 +655,27 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 		}
 	}
 
-	// Detect owner role & fetch cluster/devices/pending (regular users gracefully get own devices + role=user).
+	// Detect owner role & fetch cluster/users/devices/grants/pending (regular users gracefully get own devices + role=user).
 	snap.Role = "user"
 	if csResp, csErr := pb.NewClusterInternalServiceClient(cc).ClusterStatus(ctx, &pb.ClusterStatusRequest{}); csErr == nil {
 		snap.Role = "owner"
 		snap.HasQuorum = csResp.GetHasQuorum()
 		snap.LeaderID = csResp.GetLeaderId()
+	}
+	if uResp, uErr := pb.NewUsersServiceClient(cc).ListUsers(ctx, &pb.ListUsersRequest{}); uErr == nil {
+		snap.Role = "owner"
+		for _, u := range uResp.GetUsers() {
+			roleStr := "user"
+			if u.GetRole() == pb.UserRole_USER_ROLE_OWNER {
+				roleStr = "owner"
+			}
+			snap.Users = append(snap.Users, UserDTO{
+				UserID:  u.GetUserId(),
+				Role:    roleStr,
+				Enabled: u.GetEnabled(),
+			})
+		}
+		sort.Slice(snap.Users, func(i, j int) bool { return snap.Users[i].UserID < snap.Users[j].UserID })
 	}
 	if pResp, pErr := pb.NewEnrollmentServiceClient(cc).ListPending(ctx, &pb.ListPendingEnrollmentsRequest{}); pErr == nil {
 		snap.Role = "owner"
@@ -600,7 +690,33 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 			})
 		}
 	}
-	if dResp, dErr := pb.NewDevicesServiceClient(cc).ListOwn(ctx, &pb.ListDevicesRequest{}); dErr == nil {
+	if snap.Role == "owner" && len(snap.Users) > 0 {
+		seenDev := make(map[string]bool)
+		devCli := pb.NewDevicesServiceClient(cc)
+		for _, u := range snap.Users {
+			if dResp, dErr := devCli.ListByUser(ctx, &pb.ListDevicesRequest{UserId: u.UserID}); dErr == nil {
+				for _, d := range dResp.GetDevices() {
+					if seenDev[d.GetDeviceId()] {
+						continue
+					}
+					seenDev[d.GetDeviceId()] = true
+					snap.Devices = append(snap.Devices, DeviceDTO{
+						DeviceID:       d.GetDeviceId(),
+						UserID:         d.GetUserId(),
+						State:          strings.ToLower(strings.TrimPrefix(d.GetState().String(), "DEVICE_STATE_")),
+						PublicIdentity: d.GetPublicIdentity(),
+						ExpiresAt:      time.Unix(0, d.GetExpiresAtUnixNs()).UTC().Format(time.RFC3339),
+					})
+				}
+			}
+		}
+		sort.Slice(snap.Devices, func(i, j int) bool {
+			if snap.Devices[i].UserID != snap.Devices[j].UserID {
+				return snap.Devices[i].UserID < snap.Devices[j].UserID
+			}
+			return snap.Devices[i].DeviceID < snap.Devices[j].DeviceID
+		})
+	} else if dResp, dErr := pb.NewDevicesServiceClient(cc).ListOwn(ctx, &pb.ListDevicesRequest{}); dErr == nil {
 		for _, d := range dResp.GetDevices() {
 			snap.Devices = append(snap.Devices, DeviceDTO{
 				DeviceID:       d.GetDeviceId(),
@@ -611,7 +727,58 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 			})
 		}
 	}
+
+	if snap.Role == "owner" {
+		snap.Grants = e.fetchOrLoadGrants(ctx, cc, configDir, snap.HasQuorum, now)
+	}
+
+	_ = saveUIStateCache(configDir, snap)
 	return snap, nil
+}
+
+func (e *Engine) fetchOrLoadGrants(ctx context.Context, cc *grpc.ClientConn, configDir string, hasQuorum bool, now time.Time) []GrantDTO {
+	if hasQuorum {
+		gCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		expResp, err := pb.NewClusterInternalServiceClient(cc).ExportSnapshot(gCtx, &pb.ExportSnapshotRequest{})
+		cancel()
+		if err == nil && len(expResp.GetStateSnapshotJson()) > 0 {
+			var stSnap state.Snapshot
+			if json.Unmarshal(expResp.GetStateSnapshotJson(), &stSnap) == nil {
+				out := make([]GrantDTO, 0, len(stSnap.State.Grants))
+				for _, g := range stSnap.State.Grants {
+					if len(g.Permissions) == 0 {
+						continue
+					}
+					if !g.ExpiresAt.IsZero() && !g.ExpiresAt.After(now) {
+						continue
+					}
+					perms := make([]string, 0, len(g.Permissions))
+					for _, p := range g.Permissions {
+						perms = append(perms, string(p))
+					}
+					expStr := ""
+					if !g.ExpiresAt.IsZero() {
+						expStr = g.ExpiresAt.UTC().Format(time.RFC3339)
+					}
+					out = append(out, GrantDTO{
+						PrincipalID: g.PrincipalID,
+						RouteID:     g.RouteID,
+						Permissions: perms,
+						ExpiresAt:   expStr,
+					})
+				}
+				sort.Slice(out, func(i, j int) bool {
+					if out[i].PrincipalID != out[j].PrincipalID {
+						return out[i].PrincipalID < out[j].PrincipalID
+					}
+					return out[i].RouteID < out[j].RouteID
+				})
+				_ = saveGrantsCache(configDir, out)
+				return out
+			}
+		}
+	}
+	return loadGrantsCache(configDir)
 }
 
 func (e *Engine) recordControlErr(err error) {
@@ -619,10 +786,22 @@ func (e *Engine) recordControlErr(err error) {
 	defer e.mu.Unlock()
 	e.ctrlObserved = time.Now().UTC()
 	e.ctrlLastErr = err.Error()
-	if status.Code(err) == codes.Unauthenticated && strings.Contains(err.Error(), string(model.ReasonDeviceRevoked)) {
+	msg := err.Error()
+	switch {
+	case status.Code(err) == codes.Unauthenticated && strings.Contains(msg, string(model.ReasonDeviceRevoked)):
 		e.ctrlState = "revoked"
-	} else {
+	case strings.Contains(msg, string(model.ReasonQuorumUnavailable)) || strings.Contains(msg, "NOT_LEADER"):
+		// Entry node is reachable and authenticated, only Raft quorum/leader write is unavailable.
+		e.ctrlState = "degraded"
+	default:
 		e.ctrlState = "unreachable"
+		// Drop cached gRPC channel so the next control poll immediately runs Happy-Eyeballs failover
+		// across all remaining cluster controller nodes.
+		if e.cc != nil {
+			_ = e.cc.Close()
+			e.cc = nil
+			e.ccEp = ""
+		}
 	}
 }
 
@@ -650,8 +829,74 @@ func (e *Engine) tunnelDTOLocked() TunnelDTO {
 
 // --- Tunnel Lifecycle (Android VpnService integration) ---
 
+// GetCachedState reads local profile.json + last persisted non-secret UI snapshot from disk in <1ms
+// with zero network I/O so Android cold launch renders the enrolled Routes screen immediately
+// without flashing the initial Enrollment screen.
+func (e *Engine) GetCachedState(configDir string) (*StateSnapshot, error) {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	snap := &StateSnapshot{
+		ControlState:       "unknown",
+		Nodes:              []NodeDTO{},
+		Routes:             []RouteDTO{},
+		Observations:       []ObservationDTO{},
+		Devices:            []DeviceDTO{},
+		Users:              []UserDTO{},
+		Grants:             []GrantDTO{},
+		PendingEnrollments: []PendingEnrollmentDTO{},
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "ca.key")); err == nil {
+		snap.HasLocalCA = true
+	}
+
+	e.mu.Lock()
+	snap.Tunnel = e.tunnelDTOLocked()
+	e.mu.Unlock()
+
+	prof, err := control.LoadClientProfile(configDir)
+	if err != nil {
+		if raw, rerr := os.ReadFile(filepath.Join(configDir, "pending_enrollment.json")); rerr == nil {
+			var pj control.PendingEnrollmentState
+			if json.Unmarshal(raw, &pj) == nil && pj.EnrollmentID != "" {
+				snap.PendingEnrollment = &JoinSubmitResult{
+					EnrollmentID:         pj.EnrollmentID,
+					NetworkID:            pj.NetworkID,
+					DeviceID:             pj.DeviceID,
+					Endpoint:             pj.Endpoint,
+					PublicKeyFingerprint: pj.PublicKeyFingerprint,
+					Status:               "pending_approval",
+				}
+			}
+		}
+		return snap, nil
+	}
+
+	if cached := loadUIStateCache(configDir); cached != nil && cached.NetworkID == prof.NetworkID && cached.DeviceID == prof.DeviceID {
+		cached.Enrolled = true
+		cached.HasLocalCA = snap.HasLocalCA
+		cached.Endpoint = prof.Endpoint
+		cached.AllowedEntries = e.getAllowedEntries(configDir, prof)
+		cached.Tunnel = snap.Tunnel
+		return cached, nil
+	}
+
+	snap.Enrolled = true
+	snap.NetworkID = prof.NetworkID
+	snap.UserID = prof.UserID
+	snap.DeviceID = prof.DeviceID
+	snap.Endpoint = prof.Endpoint
+	snap.AllowedEntries = e.getAllowedEntries(configDir, prof)
+	if snap.HasLocalCA || prof.HasCA {
+		snap.Role = "owner"
+	}
+	return snap, nil
+}
+
 // PrepareTunnel authorizes and fetches the prepared AWG profile via the protected control channel
 // so Android can configure VpnService.Builder (TUN IP, DNS, MTU, per-app allow/disallow) before establish().
+// If the control plane or Raft quorum is temporarily unreachable (NOT revoked or permission-denied),
+// falls back to a previously authorized local cached profile strictly within its original ValidUntil lease.
 func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*PreparedTunnelDTO, error) {
 	if configDir == "" {
 		configDir = e.getConfigDir()
@@ -659,16 +904,49 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 	if routeID == "" {
 		return nil, errors.New("route_id is required")
 	}
-	cc, _, err := e.dialControl(configDir)
-	if err != nil {
-		return nil, err
-	}
 	privKey, err := loadOrCreateAndroidAWGKey(configDir, routeID)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	tryFallback := func(liveErr error) (*PreparedTunnelDTO, error) {
+		if isAuthOrRevokeRejection(liveErr) {
+			deleteCachedPreparedProfile(configDir, routeID)
+			return nil, liveErr
+		}
+		cached, ok := loadCachedPreparedProfile(configDir, routeID, revision, privKey.PublicKey().Base64(), time.Now().UTC())
+		if !ok {
+			return nil, liveErr
+		}
+		resp := cached.toProtoResponse()
+		e.mu.Lock()
+		e.preparedProf = resp
+		e.preparedKey = privKey
+		e.tunRouteName = cached.RouteName
+		e.tunExitID = cached.ExitID
+		e.mu.Unlock()
+		return &PreparedTunnelDTO{
+			RouteID:          resp.GetRouteId(),
+			RouteName:        cached.RouteName,
+			Revision:         resp.GetRevision(),
+			EntryEndpoint:    resp.GetEntryEndpoint(),
+			ExitID:           cached.ExitID,
+			ExitPublicKey:    resp.GetExitPublicAwgKey(),
+			TunnelAddress:    resp.GetTunnelAddress(),
+			DNSServer:        resp.GetDnsServer(),
+			MTU:              awg.DefaultMTU,
+			ValidUntilUnixNs: resp.GetValidUntilUnixNs(),
+			ValidUntil:       time.Unix(0, resp.GetValidUntilUnixNs()).UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	cc, _, err := e.dialControl(configDir)
+	if err != nil {
+		e.recordControlErr(err)
+		return tryFallback(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
 	// Resolve route metadata (name, exit_id)
@@ -700,12 +978,14 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 	})
 	if err != nil {
 		e.recordControlErr(err)
-		return nil, err
+		return tryFallback(err)
 	}
 
 	if strings.TrimSpace(resp.GetEntryEndpoint()) == "" {
 		return nil, errors.New("prepared profile returned empty entry_endpoint")
 	}
+
+	_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), routeName, exitID, resp)
 
 	e.mu.Lock()
 	e.preparedProf = resp
@@ -727,6 +1007,32 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 		ValidUntilUnixNs: resp.GetValidUntilUnixNs(),
 		ValidUntil:       time.Unix(0, resp.GetValidUntilUnixNs()).UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// TunnelTrafficDTO reports live cumulative AmneziaWG tunnel payload byte counters (RX = download, TX = upload).
+type TunnelTrafficDTO struct {
+	Active  bool   `json:"active"`
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+func (e *Engine) TunnelStats() TunnelTrafficDTO {
+	e.mu.Lock()
+	curTun := e.tun
+	st := e.tunState
+	e.mu.Unlock()
+	if curTun == nil || st != "connected" {
+		return TunnelTrafficDTO{Active: false}
+	}
+	_, txBytes, rxBytes, err := curTun.HandshakeStatus()
+	if err != nil {
+		return TunnelTrafficDTO{Active: true}
+	}
+	return TunnelTrafficDTO{
+		Active:  true,
+		RxBytes: rxBytes,
+		TxBytes: txBytes,
+	}
 }
 
 // StartTunnel attaches real AmneziaWG to a duplicated copy of Android's VpnService TUN fd
@@ -869,13 +1175,17 @@ func (e *Engine) watchdogLoop(ctx context.Context, done chan struct{}, configDir
 						if newVU.After(validUntil) {
 							validUntil = newVU
 							e.mu.Lock()
+							rName := e.tunRouteName
+							exID := e.tunExitID
 							e.tunValidTo = validUntil
 							e.tunObserved = now
 							e.mu.Unlock()
+							_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), rName, exID, renewed)
 						}
 					} else if rerr != nil {
 						e.recordControlErr(rerr)
 						if status.Code(rerr) == codes.Unauthenticated || status.Code(rerr) == codes.PermissionDenied {
+							deleteCachedPreparedProfile(configDir, routeID)
 							code := string(model.ReasonGrantExpired)
 							st := "error"
 							if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
@@ -1154,6 +1464,14 @@ func (e *Engine) RouteDelete(configDir, routeID string) error {
 }
 
 func (e *Engine) InviteCreate(configDir, userID, kind string, ttlSec int64) (string, error) {
+	return e.InviteCreateWithEndpoint(configDir, userID, kind, ttlSec, "")
+}
+
+func (e *Engine) InviteCreateWithEndpoint(configDir, userID, kind string, ttlSec int64, endpointOverride string) (string, error) {
+	return e.InviteCreateForDevice(configDir, userID, kind, ttlSec, endpointOverride, "")
+}
+
+func (e *Engine) InviteCreateForDevice(configDir, userID, kind string, ttlSec int64, endpointOverride, targetDeviceID string) (string, error) {
 	if configDir == "" {
 		configDir = e.getConfigDir()
 	}
@@ -1161,7 +1479,7 @@ func (e *Engine) InviteCreate(configDir, userID, kind string, ttlSec int64) (str
 		kind = "device"
 	}
 	if ttlSec <= 0 {
-		ttlSec = 300
+		ttlSec = 900
 	}
 	cc, prof, err := e.dialControl(configDir)
 	if err != nil {
@@ -1171,16 +1489,38 @@ func (e *Engine) InviteCreate(configDir, userID, kind string, ttlSec int64) (str
 	if err != nil {
 		return "", err
 	}
+	caPubB64, _ := pki.ExtractCAPubKeyBase64(caPEM)
+	targetEP := strings.TrimSpace(endpointOverride)
+	if targetEP == "" {
+		targetEP = prof.Endpoint
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	serverFP, err := e.probeServerFP(ctx, prof.Endpoint, caPEM)
+	targetUser := strings.TrimSpace(userID)
+	if targetUser == "" {
+		targetUser = prof.UserID
+	}
+	var probeCandidates []string
+	if strings.TrimSpace(endpointOverride) != "" {
+		probeCandidates = []string{targetEP}
+	} else {
+		probeCandidates = control.CollectClusterControlEndpoints(ctx, cc, targetEP, prof.Endpoints...)
+	}
+	e.mu.Lock()
+	pfn := e.protectFn
+	e.mu.Unlock()
+	chosenEP, serverFP, err := control.ProbeAnyServerCertFP(ctx, prof.NetworkID, probeCandidates, caPEM, newProtectedDialer(pfn))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("не удалось проверить отпечаток точки входа %s: %w", targetEP, err)
+	}
+	allEPs := probeCandidates
+	if strings.TrimSpace(endpointOverride) == "" {
+		allEPs = control.CollectClusterControlEndpoints(ctx, cc, chosenEP, prof.Endpoints...)
 	}
 	reqID, _ := pki.GenerateRandomID("ainv")
 	resp, err := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
 		Header:       &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
-		TargetUserId: userID,
+		TargetUserId: targetUser,
 		InviteKind:   kind,
 		TtlNs:        ttlSec * int64(time.Second),
 	})
@@ -1193,9 +1533,12 @@ func (e *Engine) InviteCreate(configDir, userID, kind string, ttlSec int64) (str
 		InviteID:          resp.GetInviteId(),
 		InviteToken:       resp.GetInviteToken(),
 		Kind:              kind,
-		TargetUserID:      userID,
-		Endpoint:          prof.Endpoint,
+		TargetUserID:      targetUser,
+		TargetDeviceID:    strings.TrimSpace(targetDeviceID),
+		Endpoint:          chosenEP,
+		Endpoints:         allEPs,
 		ServerFingerprint: serverFP,
+		CAPubKey:          caPubB64,
 		ExpiresAt:         time.Unix(0, resp.GetExpiresAtUnixNs()).UTC(),
 	}
 	return b.EncodeManual()
@@ -1205,12 +1548,233 @@ func (e *Engine) ApproveEnrollment(configDir, enrollmentID, fingerprint string) 
 	if configDir == "" {
 		configDir = e.getConfigDir()
 	}
-	if _, err := os.Stat(filepath.Join(configDir, "ca.key")); err != nil {
-		return errors.New("SIGNER_REQUIRED: administrative CA signing key is not on this device; approve from the owner's signing workstation")
+	ca, err := control.LoadLocalCA(configDir)
+	if err != nil {
+		return errors.New("SIGNER_REQUIRED: ключ подписи CA не загружен на это устройство; импортируйте резервную копию ключа CA или одобрите с устройства подписанта")
+	}
+	cc, _, err := e.dialControl(configDir)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return control.ApproveEnrollmentFlow(ctx, configDir, enrollmentID, fingerprint, pki.DefaultDeviceLifetime, nil)
+
+	enrollCli := pb.NewEnrollmentServiceClient(cc)
+	listResp, err := enrollCli.ListPending(ctx, &pb.ListPendingEnrollmentsRequest{})
+	if err != nil {
+		return fmt.Errorf("ListPending: %w", err)
+	}
+	var target *pb.PendingEnrollment
+	for _, pe := range listResp.GetEnrollments() {
+		if pe.GetEnrollmentId() == enrollmentID {
+			target = pe
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("pending enrollment %q not found", enrollmentID)
+	}
+	if target.GetPublicKeyFingerprint() != fingerprint {
+		return fmt.Errorf("fingerprint mismatch: server has %s, expected %s", target.GetPublicKeyFingerprint(), fingerprint)
+	}
+
+	now := time.Now().UTC()
+	var signedPEM []byte
+	switch target.GetInviteKind() {
+	case "device":
+		signedPEM, _, err = ca.SignDeviceCSR(target.GetCsrPem(), target.GetTargetUserId(), target.GetApplicantId(), now, pki.DefaultDeviceLifetime)
+	case "node":
+		dnsNames, ips := pki.ParseEndpoints(target.GetEndpoints())
+		signedPEM, _, err = ca.SignNodeCSR(target.GetCsrPem(), target.GetApplicantId(), dnsNames, ips, now, pki.DefaultNodeLifetime)
+	default:
+		return fmt.Errorf("unsupported invite kind %q", target.GetInviteKind())
+	}
+	if err != nil {
+		return fmt.Errorf("sign CSR: %w", err)
+	}
+
+	reqID, _ := pki.GenerateRandomID("aapprove")
+	_, err = enrollCli.Approve(ctx, &pb.ApproveEnrollmentRequest{
+		Header: &pb.WriteHeader{
+			NetworkId: target.GetNetworkId(),
+			RequestId: reqID,
+		},
+		EnrollmentId:        enrollmentID,
+		ExpectedFingerprint: fingerprint,
+		SignedCertPem:       signedPEM,
+	})
+	return err
+}
+
+func (e *Engine) UserUpsert(configDir, userID, role string, enabled bool) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	cleanID := strings.TrimSpace(userID)
+	if cleanID == "" {
+		return errors.New("user_id is required")
+	}
+	pbRole := pb.UserRole_USER_ROLE_USER
+	if strings.EqualFold(strings.TrimSpace(role), "owner") {
+		pbRole = pb.UserRole_USER_ROLE_OWNER
+	}
+	cc, prof, err := e.dialControl(configDir)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	reqID, _ := pki.GenerateRandomID("auser")
+	_, err = pb.NewUsersServiceClient(cc).UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
+		User: &pb.User{
+			UserId:  cleanID,
+			Role:    pbRole,
+			Enabled: enabled,
+		},
+	})
+	return err
+}
+
+func (e *Engine) RouteSetGrant(configDir, userID, routeID string, granted bool) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	cleanUser := strings.TrimSpace(userID)
+	cleanRoute := strings.TrimSpace(routeID)
+	if cleanUser == "" || cleanRoute == "" {
+		return errors.New("user_id and route_id are required")
+	}
+	cc, prof, err := e.dialControl(configDir)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	reqID, _ := pki.GenerateRandomID("agrant")
+	var perms []string
+	var expNs int64
+	if granted {
+		perms = []string{"use"}
+		expNs = 0
+	} else {
+		// Empty permissions deletes grant on updated servers; ExpiresAtUnixNs=1 expires it immediately on older servers.
+		perms = nil
+		expNs = 1
+	}
+	_, err = pb.NewRoutesServiceClient(cc).Grant(ctx, &pb.GrantRouteRequest{
+		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
+		Grant: &pb.Grant{
+			PrincipalId:     cleanUser,
+			RouteId:         cleanRoute,
+			Permissions:     perms,
+			ExpiresAtUnixNs: expNs,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	updateLocalGrantsCache(configDir, cleanUser, cleanRoute, granted)
+	return nil
+}
+
+// ImportCA imports the owner's administrative CA signing key into configDir (to be sealed by Android KeystoreVault).
+// Supports either an Argon2id+AES-256-GCM encrypted backup JSON (from `wiretire ca backup export`) with passphrase
+// or a raw Ed25519 PKCS#8 PEM private key matching the enrolled network's trust root ca.crt.
+func (e *Engine) ImportCA(configDir, rawContent, passphrase string) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	prof, err := control.LoadClientProfile(configDir)
+	if err != nil {
+		return fmt.Errorf("load client profile: %w", err)
+	}
+	caCertPEM, err := os.ReadFile(filepath.Join(configDir, "ca.crt"))
+	if err != nil {
+		return fmt.Errorf("read network trust root ca.crt: %w", err)
+	}
+	trimmed := strings.TrimSpace(rawContent)
+	if trimmed == "" {
+		return errors.New("пустое содержимое ключа или резервной копии CA")
+	}
+
+	var importedCA *pki.CA
+	if strings.HasPrefix(trimmed, "{") {
+		importedCA, err = pki.ImportEncryptedCA([]byte(trimmed), passphrase)
+		if err != nil {
+			return err
+		}
+	} else {
+		importedCA, err = pki.LoadCA(caCertPEM, []byte(trimmed))
+		if err != nil {
+			return fmt.Errorf("ключ не подходит к корневому сертификату сети: %w", err)
+		}
+	}
+
+	if importedCA.NetworkID != prof.NetworkID {
+		return fmt.Errorf("ключ CA принадлежит другой сети (%q вместо %q)", importedCA.NetworkID, prof.NetworkID)
+	}
+	keyPEM, err := pki.MarshalPrivateKeyPEM(importedCA.Key)
+	if err != nil {
+		return err
+	}
+	// Verify private key strictly matches this network's local ca.crt public key.
+	if _, err := pki.LoadCA(caCertPEM, keyPEM); err != nil {
+		return fmt.Errorf("импортированный ключ CA не соответствует корневому сертификату текущей сети: %w", err)
+	}
+	if err := writeAtomic0600(filepath.Join(configDir, "ca.key"), keyPEM); err != nil {
+		return err
+	}
+	prof.HasCA = true
+	if rawProf, merr := json.Marshal(prof); merr == nil {
+		_ = writeAtomic0600(filepath.Join(configDir, "profile.json"), rawProf)
+	}
+	return nil
+}
+
+func (e *Engine) RemoveLocalCA(configDir string) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	_ = os.Remove(filepath.Join(configDir, "ca.key"))
+	if prof, err := control.LoadClientProfile(configDir); err == nil {
+		prof.HasCA = false
+		if rawProf, merr := json.Marshal(prof); merr == nil {
+			_ = writeAtomic0600(filepath.Join(configDir, "profile.json"), rawProf)
+		}
+	}
+	return nil
+}
+
+// SetControlEndpoint updates the device's control-plane entry endpoint (host:port) and allowed entry host
+// so an owner or user can switch away from a node that is unreachable without VPN without wiping their device keys.
+func (e *Engine) SetControlEndpoint(configDir, newEndpoint string) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	cleanEP := strings.TrimSpace(newEndpoint)
+	host, port, err := net.SplitHostPort(cleanEP)
+	if err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+		return errors.New("укажите адрес точки входа в формате host:port (например, 198.51.100.10:7443)")
+	}
+	prof, err := control.LoadClientProfile(configDir)
+	if err != nil {
+		return err
+	}
+	prof.Endpoint = cleanEP
+	rawProf, err := json.Marshal(prof)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic0600(filepath.Join(configDir, "profile.json"), rawProf); err != nil {
+		return err
+	}
+	_ = saveAllowedEntries(configDir, []string{host})
+	e.mu.Lock()
+	e.allowedEntries = []string{host}
+	e.mu.Unlock()
+	e.resetConn()
+	return nil
 }
 
 func (e *Engine) RevokeDevice(configDir, deviceID, reason string) error {
@@ -1231,6 +1795,28 @@ func (e *Engine) RevokeDevice(configDir, deviceID, reason string) error {
 		Header:   &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
 		DeviceId: deviceID,
 		Reason:   reason,
+	})
+	return err
+}
+
+func (e *Engine) DeleteDevice(configDir, deviceID string) error {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	cleanID := strings.TrimSpace(deviceID)
+	if cleanID == "" {
+		return errors.New("device_id is required")
+	}
+	cc, prof, err := e.dialControl(configDir)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	reqID, _ := pki.GenerateRandomID("adel")
+	_, err = pb.NewDevicesServiceClient(cc).DeleteDevice(ctx, &pb.DeleteDeviceRequest{
+		Header:   &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
+		DeviceId: cleanID,
 	})
 	return err
 }
@@ -1379,4 +1965,287 @@ func parseCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func writeAtomic0600(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func saveUIStateCache(configDir string, snap *StateSnapshot) error {
+	if configDir == "" || snap == nil || !snap.Enrolled {
+		return nil
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	return writeAtomic0600(filepath.Join(configDir, "ui_state_cache.json"), raw)
+}
+
+func loadUIStateCache(configDir string) *StateSnapshot {
+	if configDir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "ui_state_cache.json"))
+	if err != nil {
+		return nil
+	}
+	var snap StateSnapshot
+	if json.Unmarshal(raw, &snap) != nil {
+		return nil
+	}
+	if snap.Nodes == nil {
+		snap.Nodes = []NodeDTO{}
+	}
+	if snap.Routes == nil {
+		snap.Routes = []RouteDTO{}
+	}
+	if snap.Observations == nil {
+		snap.Observations = []ObservationDTO{}
+	}
+	if snap.Devices == nil {
+		snap.Devices = []DeviceDTO{}
+	}
+	if snap.Users == nil {
+		snap.Users = []UserDTO{}
+	}
+	if snap.Grants == nil {
+		snap.Grants = []GrantDTO{}
+	}
+	if snap.PendingEnrollments == nil {
+		snap.PendingEnrollments = []PendingEnrollmentDTO{}
+	}
+	return &snap
+}
+
+func saveGrantsCache(configDir string, grants []GrantDTO) error {
+	if configDir == "" {
+		return nil
+	}
+	raw, err := json.Marshal(grants)
+	if err != nil {
+		return err
+	}
+	return writeAtomic0600(filepath.Join(configDir, "ui_grants_cache.json"), raw)
+}
+
+func loadGrantsCache(configDir string) []GrantDTO {
+	if configDir == "" {
+		return []GrantDTO{}
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "ui_grants_cache.json"))
+	if err != nil {
+		return []GrantDTO{}
+	}
+	var out []GrantDTO
+	if json.Unmarshal(raw, &out) != nil || out == nil {
+		return []GrantDTO{}
+	}
+	return out
+}
+
+func updateLocalGrantsCache(configDir, userID, routeID string, granted bool) {
+	cur := loadGrantsCache(configDir)
+	filtered := make([]GrantDTO, 0, len(cur)+1)
+	for _, g := range cur {
+		if g.PrincipalID == userID && g.RouteID == routeID {
+			continue
+		}
+		filtered = append(filtered, g)
+	}
+	if granted {
+		filtered = append(filtered, GrantDTO{
+			PrincipalID: userID,
+			RouteID:     routeID,
+			Permissions: []string{"use"},
+		})
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].PrincipalID != filtered[j].PrincipalID {
+			return filtered[i].PrincipalID < filtered[j].PrincipalID
+		}
+		return filtered[i].RouteID < filtered[j].RouteID
+	})
+	_ = saveGrantsCache(configDir, filtered)
+}
+
+type cachedAWGProfile struct {
+	ProfileID string `json:"profile_id"`
+	Jc        uint32 `json:"jc"`
+	Jmin      uint32 `json:"jmin"`
+	Jmax      uint32 `json:"jmax"`
+	S1        uint32 `json:"s1"`
+	S2        uint32 `json:"s2"`
+	S3        uint32 `json:"s3"`
+	S4        uint32 `json:"s4"`
+	H1        uint32 `json:"h1"`
+	H2        uint32 `json:"h2"`
+	H3        uint32 `json:"h3"`
+	H4        uint32 `json:"h4"`
+}
+
+type cachedPreparedProfile struct {
+	RouteID          string            `json:"route_id"`
+	RouteName        string            `json:"route_name"`
+	Revision         uint64            `json:"revision"`
+	ClientPublicKey  string            `json:"client_public_key"`
+	EntryEndpoint    string            `json:"entry_endpoint"`
+	ExitID           string            `json:"exit_id"`
+	ExitPublicKey    string            `json:"exit_public_key"`
+	TunnelAddress    string            `json:"tunnel_address"`
+	DNSServer        string            `json:"dns_server"`
+	ValidUntilUnixNs int64             `json:"valid_until_unix_ns"`
+	AWGProfile       *cachedAWGProfile `json:"awg_profile,omitempty"`
+}
+
+func (c cachedPreparedProfile) toProtoResponse() *pb.GetPreparedProfileResponse {
+	resp := &pb.GetPreparedProfileResponse{
+		RouteId:          c.RouteID,
+		Revision:         c.Revision,
+		EntryEndpoint:    c.EntryEndpoint,
+		ExitPublicAwgKey: c.ExitPublicKey,
+		TunnelAddress:    c.TunnelAddress,
+		DnsServer:        c.DNSServer,
+		ValidUntilUnixNs: c.ValidUntilUnixNs,
+	}
+	if c.AWGProfile != nil {
+		resp.AwgProfile = &pb.AWGProfile{
+			ProfileId: c.AWGProfile.ProfileID,
+			Jc:        c.AWGProfile.Jc,
+			Jmin:      c.AWGProfile.Jmin,
+			Jmax:      c.AWGProfile.Jmax,
+			S1:        c.AWGProfile.S1,
+			S2:        c.AWGProfile.S2,
+			S3:        c.AWGProfile.S3,
+			S4:        c.AWGProfile.S4,
+			H1:        c.AWGProfile.H1,
+			H2:        c.AWGProfile.H2,
+			H3:        c.AWGProfile.H3,
+			H4:        c.AWGProfile.H4,
+		}
+	}
+	return resp
+}
+
+func saveCachedPreparedProfile(configDir, clientPubKey, routeName, exitID string, resp *pb.GetPreparedProfileResponse) error {
+	if configDir == "" || resp == nil || resp.GetRouteId() == "" || resp.GetValidUntilUnixNs() <= 0 {
+		return nil
+	}
+	all := loadAllCachedPreparedProfiles(configDir)
+	entry := cachedPreparedProfile{
+		RouteID:          resp.GetRouteId(),
+		RouteName:        routeName,
+		Revision:         resp.GetRevision(),
+		ClientPublicKey:  clientPubKey,
+		EntryEndpoint:    resp.GetEntryEndpoint(),
+		ExitID:           exitID,
+		ExitPublicKey:    resp.GetExitPublicAwgKey(),
+		TunnelAddress:    resp.GetTunnelAddress(),
+		DNSServer:        resp.GetDnsServer(),
+		ValidUntilUnixNs: resp.GetValidUntilUnixNs(),
+	}
+	if p := resp.GetAwgProfile(); p != nil {
+		entry.AWGProfile = &cachedAWGProfile{
+			ProfileID: p.GetProfileId(),
+			Jc:        p.GetJc(),
+			Jmin:      p.GetJmin(),
+			Jmax:      p.GetJmax(),
+			S1:        p.GetS1(),
+			S2:        p.GetS2(),
+			S3:        p.GetS3(),
+			S4:        p.GetS4(),
+			H1:        p.GetH1(),
+			H2:        p.GetH2(),
+			H3:        p.GetH3(),
+			H4:        p.GetH4(),
+		}
+	}
+	// Preserve previously cached routeName/exitID if ListRoutes metadata wasn't refreshed during watchdog renewal.
+	if prev, ok := all[resp.GetRouteId()]; ok {
+		if entry.RouteName == "" {
+			entry.RouteName = prev.RouteName
+		}
+		if entry.ExitID == "" {
+			entry.ExitID = prev.ExitID
+		}
+	}
+	all[resp.GetRouteId()] = entry
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return writeAtomic0600(filepath.Join(configDir, "prepared_profiles.json"), raw)
+}
+
+func loadAllCachedPreparedProfiles(configDir string) map[string]cachedPreparedProfile {
+	out := make(map[string]cachedPreparedProfile)
+	if configDir == "" {
+		return out
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "prepared_profiles.json"))
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = make(map[string]cachedPreparedProfile)
+	}
+	return out
+}
+
+func loadCachedPreparedProfile(configDir, routeID string, revision uint64, clientPubKey string, now time.Time) (cachedPreparedProfile, bool) {
+	all := loadAllCachedPreparedProfiles(configDir)
+	entry, ok := all[routeID]
+	if !ok {
+		return cachedPreparedProfile{}, false
+	}
+	if entry.EntryEndpoint == "" || entry.ExitPublicKey == "" || entry.TunnelAddress == "" {
+		return cachedPreparedProfile{}, false
+	}
+	if entry.ClientPublicKey != "" && clientPubKey != "" && entry.ClientPublicKey != clientPubKey {
+		return cachedPreparedProfile{}, false
+	}
+	if revision != 0 && entry.Revision != revision {
+		return cachedPreparedProfile{}, false
+	}
+	if entry.ValidUntilUnixNs <= 0 || !time.Unix(0, entry.ValidUntilUnixNs).UTC().After(now) {
+		return cachedPreparedProfile{}, false
+	}
+	return entry, true
+}
+
+func deleteCachedPreparedProfile(configDir, routeID string) {
+	if configDir == "" || routeID == "" {
+		return
+	}
+	all := loadAllCachedPreparedProfiles(configDir)
+	if _, ok := all[routeID]; !ok {
+		return
+	}
+	delete(all, routeID)
+	if raw, err := json.Marshal(all); err == nil {
+		_ = writeAtomic0600(filepath.Join(configDir, "prepared_profiles.json"), raw)
+	}
+}
+
+func isAuthOrRevokeRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := status.Code(err)
+	if code == codes.Unauthenticated || code == codes.PermissionDenied {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, string(model.ReasonDeviceRevoked)) ||
+		strings.Contains(msg, string(model.ReasonGrantExpired)) ||
+		strings.Contains(msg, "RECOVERY_LOCKDOWN")
 }

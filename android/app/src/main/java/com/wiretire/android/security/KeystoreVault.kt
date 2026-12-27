@@ -127,6 +127,12 @@ object KeystoreVault {
         return File(vDir, "device.key.enc").exists()
     }
 
+    @Synchronized
+    fun removeLocalCaSecret(context: Context) {
+        File(runtimeConfigDir(context), "ca.key").delete()
+        File(vaultDir(context), "ca.key.enc").delete()
+    }
+
     /**
      * Clears only the local WireTire network profile and Keystore-sealed private keys
      * (preserving device-wide app policy preferences).

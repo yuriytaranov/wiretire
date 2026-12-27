@@ -11,7 +11,9 @@ data class InvitePreview(
     val endpoint: String,
     val serverFingerprint: String,
     val expiresAt: String,
-    val expired: Boolean
+    val expired: Boolean,
+    val endpoints: List<String> = emptyList(),
+    val targetDeviceId: String = ""
 )
 
 data class JoinSubmitResult(
@@ -94,6 +96,19 @@ data class DeviceItem(
     val expiresAt: String
 )
 
+data class UserItem(
+    val userId: String,
+    val role: String,
+    val enabled: Boolean = true
+)
+
+data class GrantItem(
+    val principalId: String,
+    val routeId: String,
+    val permissions: List<String> = listOf("use"),
+    val expiresAt: String = ""
+)
+
 data class PendingEnrollmentItem(
     val enrollmentId: String,
     val kind: String,
@@ -139,6 +154,8 @@ data class CoreStateSnapshot(
     val routes: List<RouteItem> = emptyList(),
     val observations: List<ObservationItem> = emptyList(),
     val devices: List<DeviceItem> = emptyList(),
+    val users: List<UserItem> = emptyList(),
+    val grants: List<GrantItem> = emptyList(),
     val pendingEnrollments: List<PendingEnrollmentItem> = emptyList()
 )
 
@@ -198,7 +215,9 @@ internal fun parseInvitePreview(o: JSONObject) = InvitePreview(
     endpoint = o.optString("endpoint"),
     serverFingerprint = o.optString("server_fingerprint"),
     expiresAt = o.optString("expires_at"),
-    expired = o.optBoolean("expired", false)
+    expired = o.optBoolean("expired", false),
+    endpoints = o.optJSONArray("endpoints").toStringList(),
+    targetDeviceId = o.optString("target_device_id")
 )
 
 internal fun parseJoinSubmit(o: JSONObject) = JoinSubmitResult(
@@ -337,6 +356,33 @@ internal fun parseStateSnapshot(o: JSONObject): CoreStateSnapshot {
         }
     }
 
+    val users = mutableListOf<UserItem>()
+    val ua = o.optJSONArray("users")
+    if (ua != null) {
+        for (i in 0 until ua.length()) {
+            val u = ua.getJSONObject(i)
+            users += UserItem(
+                userId = u.optString("user_id"),
+                role = u.optString("role", "user"),
+                enabled = u.optBoolean("enabled", true)
+            )
+        }
+    }
+
+    val grants = mutableListOf<GrantItem>()
+    val ga = o.optJSONArray("grants")
+    if (ga != null) {
+        for (i in 0 until ga.length()) {
+            val g = ga.getJSONObject(i)
+            grants += GrantItem(
+                principalId = g.optString("principal_id"),
+                routeId = g.optString("route_id"),
+                permissions = g.optJSONArray("permissions").toStringList(),
+                expiresAt = g.optString("expires_at")
+            )
+        }
+    }
+
     return CoreStateSnapshot(
         enrolled = o.optBoolean("enrolled", false),
         pendingEnrollment = o.optJSONObject("pending_enrollment")?.let { parseJoinSubmit(it) },
@@ -358,6 +404,8 @@ internal fun parseStateSnapshot(o: JSONObject): CoreStateSnapshot {
         routes = routes,
         observations = obs,
         devices = devices,
+        users = users,
+        grants = grants,
         pendingEnrollments = pending
     )
 }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=WireTire Tray
+Comment=WireTire System Tray Indicator (XFCE, LXDE, LXQt, MATE, Cinnamon)
+Exec=/usr/bin/wiretire-desktop
+Icon=wiretire
+Terminal=false
+Categories=Network;Security;
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=XFCE;LXDE;LXQt;MATE;X-Cinnamon;Unity;

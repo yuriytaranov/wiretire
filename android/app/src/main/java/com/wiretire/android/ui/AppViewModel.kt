@@ -5,8 +5,11 @@ import android.net.VpnService
 import com.wiretire.android.bridge.CoreStateSnapshot
 import com.wiretire.android.bridge.GoBridge
 import com.wiretire.android.bridge.InvitePreview
+import com.wiretire.android.bridge.JoinSubmitResult
 import com.wiretire.android.bridge.RouteCheckResult
 import com.wiretire.android.bridge.RouteItem
+import com.wiretire.android.bridge.parseJoinSubmit
+import com.wiretire.android.bridge.parseStateSnapshot
 import com.wiretire.android.policy.AppPolicyEvaluator
 import com.wiretire.android.policy.AppPolicyMode
 import com.wiretire.android.policy.AppPolicyStore
@@ -26,10 +29,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
 
 enum class AppTab(val titleRu: String) {
     ROUTES("Маршруты"),
     EDITOR("Редактор"),
+    DEVICES("Устройства"),
     APPS("Приложения")
 }
 
@@ -48,6 +54,7 @@ data class UiState(
     val disconnectingRouteId: String? = null,
     val revocationStoppingVpn: Boolean = false,
     val invitePreview: InvitePreview? = null,
+    val stagedInviteUri: String = "",
     val routeCheck: RouteCheckResult? = null,
     val editorDraft: RouteDraft = RouteDraft.empty(),
     val applyPromptRouteId: String? = null,
@@ -59,7 +66,10 @@ data class UiState(
     val packageVisibilityRestricted: Boolean = false,
     val lastRouteId: String = "",
     val lastRouteRevision: Long = 0,
+    val autoReconnectOnBoot: Boolean = true,
     val generatedInviteUri: String? = null,
+    val generatedInviteTargetDevice: String? = null,
+    val stagedCaBackupContent: String = "",
     val vpnPermissionRefused: Boolean = false,
     val keystoreBacked: Boolean = false
 ) {
@@ -68,6 +78,9 @@ data class UiState(
 
     val isControlOffline: Boolean
         get() = core.controlState == "unreachable"
+
+    val isQuorumDegraded: Boolean
+        get() = core.controlState == "degraded"
 
     val isOwner: Boolean
         get() = core.role == "owner" && !isRevoked
@@ -97,6 +110,76 @@ data class UiState(
  * revocation, and VPN runtime updates. Unit-testable without Android dependencies.
  */
 object CoreSnapshotMerger {
+    /**
+     * Loads local profile.json + ui_state_cache.json synchronously from disk in <1ms before the
+     * first Compose frame so enrolled devices open directly on Маршруты without flashing
+     * the initial "Подключение устройства" screen.
+     */
+    fun loadInitialCoreFromDisk(cfgDir: File, hasSealedCa: Boolean = false): CoreStateSnapshot {
+        val profileFile = File(cfgDir, "profile.json")
+        val hasLocalCa = hasSealedCa || File(cfgDir, "ca.key").exists()
+        if (!profileFile.exists()) {
+            val pendingFile = File(cfgDir, "pending_enrollment.json")
+            val pending: JoinSubmitResult? = runCatching {
+                if (pendingFile.exists()) {
+                    val pj = JSONObject(pendingFile.readText(Charsets.UTF_8))
+                    val eid = pj.optString("enrollment_id")
+                    if (eid.isNotBlank()) {
+                        JoinSubmitResult(
+                            enrollmentId = eid,
+                            networkId = pj.optString("network_id"),
+                            deviceId = pj.optString("device_id"),
+                            endpoint = pj.optString("endpoint"),
+                            publicKeyFingerprint = pj.optString("public_key_fingerprint"),
+                            status = "pending_approval"
+                        )
+                    } else null
+                } else null
+            }.getOrNull()
+            return CoreStateSnapshot(
+                enrolled = false,
+                pendingEnrollment = pending,
+                hasLocalCa = hasLocalCa
+            )
+        }
+
+        val profObj = runCatching { JSONObject(profileFile.readText(Charsets.UTF_8)) }.getOrNull()
+        val netId = profObj?.optString("network_id").orEmpty()
+        val userId = profObj?.optString("user_id").orEmpty()
+        val devId = profObj?.optString("device_id").orEmpty()
+        val endpoint = profObj?.optString("endpoint").orEmpty()
+        val profHasCa = profObj?.optBoolean("has_ca", false) == true
+
+        val cacheFile = File(cfgDir, "ui_state_cache.json")
+        if (cacheFile.exists()) {
+            val cached = runCatching {
+                parseStateSnapshot(JSONObject(cacheFile.readText(Charsets.UTF_8)))
+            }.getOrNull()
+            if (cached != null && (netId.isBlank() || cached.networkId == netId)) {
+                return cached.copy(
+                    enrolled = true,
+                    hasLocalCa = hasLocalCa || cached.hasLocalCa,
+                    networkId = netId.ifBlank { cached.networkId },
+                    userId = userId.ifBlank { cached.userId },
+                    deviceId = devId.ifBlank { cached.deviceId },
+                    endpoint = endpoint.ifBlank { cached.endpoint },
+                    controlState = "unknown"
+                )
+            }
+        }
+
+        return CoreStateSnapshot(
+            enrolled = true,
+            hasLocalCa = hasLocalCa || profHasCa,
+            networkId = netId,
+            userId = userId,
+            role = if (hasLocalCa || profHasCa) "owner" else "",
+            deviceId = devId,
+            endpoint = endpoint,
+            controlState = "unknown"
+        )
+    }
+
     fun mergeCoreSnapshot(prev: UiState, incoming: CoreStateSnapshot): UiState {
         if (!incoming.enrolled) {
             return prev.copy(
@@ -107,6 +190,7 @@ object CoreSnapshotMerger {
                 activeTab = AppTab.ROUTES,
                 editorDraft = RouteDraft.empty(),
                 generatedInviteUri = null,
+                generatedInviteTargetDevice = null,
                 applyPromptRouteId = null,
                 applyPromptRevision = 0L,
                 revocationStoppingVpn = false
@@ -135,6 +219,7 @@ object CoreSnapshotMerger {
                 activeTab = if (prev.activeTab == AppTab.EDITOR) AppTab.ROUTES else prev.activeTab,
                 editorDraft = RouteDraft.empty(),
                 generatedInviteUri = null,
+                generatedInviteTargetDevice = null,
                 routeCheck = null,
                 applyPromptRouteId = null,
                 applyPromptRevision = 0L,
@@ -176,7 +261,8 @@ object CoreSnapshotMerger {
             ownerScreenOpen = if (isNowOwner) prev.ownerScreenOpen else false,
             activeTab = if (!isNowOwner && prev.activeTab == AppTab.EDITOR) AppTab.ROUTES else prev.activeTab,
             editorDraft = if (isNowOwner) prev.editorDraft else RouteDraft.empty(),
-            generatedInviteUri = if (isNowOwner) prev.generatedInviteUri else null,
+            generatedInviteUri = if (!lostOwnerRights) prev.generatedInviteUri else null,
+            generatedInviteTargetDevice = if (!lostOwnerRights) prev.generatedInviteTargetDevice else null,
             applyPromptRouteId = if (isNowOwner) prev.applyPromptRouteId else null,
             applyPromptRevision = if (isNowOwner) prev.applyPromptRevision else 0L,
             toastMessage = if (lostOwnerRights) "Права владельца сняты. Экран управления закрыт." else prev.toastMessage
@@ -217,16 +303,24 @@ object CoreSnapshotMerger {
 class WireTireController(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val policyStore = AppPolicyStore(appContext)
-    private val cfgDir: String = KeystoreVault.runtimeConfigDir(appContext).absolutePath
+    private val cfgDirFile: File = KeystoreVault.runtimeConfigDir(appContext)
+    private val cfgDir: String = cfgDirFile.absolutePath
 
     private val _ui = MutableStateFlow(
-        UiState(
-            savedPolicy = policyStore.loadPolicy(),
-            stagedPolicy = policyStore.loadPolicy(),
-            lastRouteId = policyStore.loadLastRoute().first,
-            lastRouteRevision = policyStore.loadLastRoute().second,
-            keystoreBacked = KeystoreVault.isVaultBacked(appContext)
-        )
+        run {
+            val hasSealedCa = File(appContext.filesDir, "wiretire_vault/ca.key.enc").exists()
+            val initialCore = CoreSnapshotMerger.loadInitialCoreFromDisk(cfgDirFile, hasSealedCa)
+            UiState(
+                loading = initialCore.enrolled,
+                core = initialCore,
+                savedPolicy = policyStore.loadPolicy(),
+                stagedPolicy = policyStore.loadPolicy(),
+                lastRouteId = policyStore.loadLastRoute().first,
+                lastRouteRevision = policyStore.loadLastRoute().second,
+                autoReconnectOnBoot = policyStore.loadAutoReconnectOnBoot(),
+                keystoreBacked = KeystoreVault.isVaultBacked(appContext)
+            )
+        }
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
@@ -255,7 +349,7 @@ class WireTireController(private val appContext: Context) {
 
     fun openOwnerScreen() {
         val cur = _ui.value
-        if (!cur.isOwner || cur.isControlOffline) return
+        if (!cur.isOwner) return
         _ui.value = cur.copy(ownerScreenOpen = true, bannerError = null)
     }
 
@@ -312,7 +406,7 @@ class WireTireController(private val appContext: Context) {
     }
 
     fun clearInvitePreview() {
-        _ui.value = _ui.value.copy(invitePreview = null, bannerError = null)
+        _ui.value = _ui.value.copy(invitePreview = null, stagedInviteUri = "", bannerError = null)
     }
 
     fun onVpnPermissionRefused() {
@@ -369,13 +463,15 @@ class WireTireController(private val appContext: Context) {
     }
 
     fun previewInvite(rawUri: String) {
+        val trimmed = rawUri.trim()
         scope.launch {
-            _ui.value = _ui.value.copy(busyMessage = "Проверка приглашения…", bannerError = null)
-            val res = withContext(Dispatchers.IO) { runCatching { GoBridge.parseInvite(rawUri) } }
+            _ui.value = _ui.value.copy(busyMessage = "Проверка приглашения…", stagedInviteUri = trimmed, bannerError = null)
+            val res = withContext(Dispatchers.IO) { runCatching { GoBridge.parseInvite(trimmed) } }
             res.onSuccess { p ->
                 _ui.value = _ui.value.copy(
                     busyMessage = null,
                     invitePreview = p,
+                    stagedInviteUri = trimmed,
                     bannerError = null
                 )
             }.onFailure { err ->
@@ -389,12 +485,13 @@ class WireTireController(private val appContext: Context) {
     }
 
     fun submitEnrollment(rawUri: String, deviceId: String) {
+        val effectiveUri = rawUri.trim().ifBlank { _ui.value.stagedInviteUri }
         scope.launch {
             _ui.value = _ui.value.copy(busyMessage = "Регистрация устройства…", bannerError = null, toastMessage = null)
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     GoBridge.init(cfgDir)
-                    val r = GoBridge.joinSubmit(cfgDir, rawUri, deviceId)
+                    val r = GoBridge.joinSubmit(cfgDir, effectiveUri, deviceId)
                     KeystoreVault.sealSecrets(appContext)
                     r
                 }
@@ -403,6 +500,7 @@ class WireTireController(private val appContext: Context) {
                 _ui.value = _ui.value.copy(
                     busyMessage = null,
                     invitePreview = null,
+                    stagedInviteUri = "",
                     keystoreBacked = KeystoreVault.isVaultBacked(appContext),
                     toastMessage = "Заявка ${r.enrollmentId} отправлена"
                 )
@@ -453,10 +551,6 @@ class WireTireController(private val appContext: Context) {
             _ui.value = cur.copy(bannerError = "Доступ к сети отозван. Запуск VPN невозможен.")
             return false
         }
-        if (cur.isControlOffline) {
-            _ui.value = cur.copy(toastMessage = "Управление недоступно")
-            return false
-        }
         if (cur.isTunnelTransitioning) {
             return false
         }
@@ -486,6 +580,7 @@ class WireTireController(private val appContext: Context) {
             _ui.value = cur.copy(pendingConnectRouteId = null, bannerError = eval.reason)
             return
         }
+        val routeName = cur.core.routes.firstOrNull { it.routeId == routeId }?.name.orEmpty()
         _ui.value = cur.copy(
             pendingConnectRouteId = routeId,
             vpnPermissionRefused = false,
@@ -493,7 +588,7 @@ class WireTireController(private val appContext: Context) {
             applyPromptRouteId = null,
             applyPromptRevision = 0L
         )
-        WireTireVpnService.startConnect(appContext, routeId, revision)
+        WireTireVpnService.startConnect(appContext, routeId, revision, routeName)
     }
 
     fun disconnect(routeId: String? = null) {
@@ -753,22 +848,125 @@ class WireTireController(private val appContext: Context) {
         _ui.value = _ui.value.copy(pendingImport = null)
     }
 
-    // --- Owner Network & Device management ---
+    // --- Owner Network, User, CA Signer & Device management ---
 
-    fun createInvite(userId: String, kind: String = "device") {
+    fun createUser(userId: String, role: String = "user", initialRouteIds: List<String> = emptyList()) {
         val cur = _ui.value
-        if (!cur.isOwner || cur.isControlOffline) return
+        val cleanId = userId.trim()
+        if (!cur.isOwner || cleanId.isEmpty()) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Добавление пользователя $cleanId…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    GoBridge.userUpsert(cfgDir, cleanId, role, true)
+                    if (!role.equals("owner", ignoreCase = true)) {
+                        for (rid in initialRouteIds) {
+                            GoBridge.routeSetGrant(cfgDir, cleanId, rid, true)
+                        }
+                    }
+                }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    toastMessage = "Пользователь $cleanId сохранён"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Не удалось сохранить пользователя: ${err.message}"
+                )
+            }
+        }
+    }
+
+    fun setUserEnabled(userId: String, role: String, enabled: Boolean) {
+        val cur = _ui.value
+        val cleanId = userId.trim()
+        if (!cur.isOwner || cleanId.isEmpty()) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Обновление пользователя $cleanId…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching { GoBridge.userUpsert(cfgDir, cleanId, role, enabled) }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    toastMessage = if (enabled) "Пользователь $cleanId включён" else "Пользователь $cleanId отключён"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Ошибка обновления пользователя: ${err.message}"
+                )
+            }
+        }
+    }
+
+    fun setUserRouteGrant(userId: String, routeId: String, granted: Boolean) {
+        val cur = _ui.value
+        if (!cur.isOwner || userId.isBlank() || routeId.isBlank()) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Обновление доступа к маршруту…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching { GoBridge.routeSetGrant(cfgDir, userId.trim(), routeId.trim(), granted) }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    toastMessage = if (granted) "Доступ к маршруту выдан" else "Доступ к маршруту снят"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Не удалось изменить доступ: ${err.message}"
+                )
+            }
+        }
+    }
+
+    fun createInvite(
+        userId: String,
+        kind: String = "device",
+        endpointOverride: String = "",
+        targetDeviceId: String = ""
+    ) {
+        val cur = _ui.value
+        if (cur.isRevoked) return
+        val cleanUser = userId.trim().ifBlank { cur.core.userId.trim() }
+        val cleanTargetDevice = targetDeviceId.trim()
+        if (cleanUser.isEmpty()) return
+        val isSelfDeviceInvite = kind == "device" && cleanUser == cur.core.userId
+        if (!cur.isOwner && !isSelfDeviceInvite) return
+        val knownUsers = cur.core.users.map { it.userId }.toSet()
+        val shouldEnsureUser = cur.isOwner && kind == "device" && cleanUser != cur.core.userId && cleanUser !in knownUsers
         scope.launch {
             _ui.value = _ui.value.copy(busyMessage = "Создание приглашения…", bannerError = null)
             val res = withContext(Dispatchers.IO) {
-                runCatching { GoBridge.inviteCreate(cfgDir, userId.trim(), kind, 300L) }
+                runCatching {
+                    if (shouldEnsureUser) {
+                        GoBridge.userUpsert(cfgDir, cleanUser, "user", true)
+                    }
+                    GoBridge.inviteCreate(cfgDir, cleanUser, kind, 900L, endpointOverride.trim(), cleanTargetDevice)
+                }
             }
             res.onSuccess { uri ->
                 _ui.value = _ui.value.copy(
                     busyMessage = null,
                     generatedInviteUri = uri,
-                    toastMessage = "Приглашение создано (действует 5 мин)"
+                    generatedInviteTargetDevice = cleanTargetDevice.ifBlank { null },
+                    toastMessage = if (cleanTargetDevice.isNotEmpty()) {
+                        "Приглашение для переподключения $cleanTargetDevice создано"
+                    } else {
+                        "Приглашение создано (действует 15 мин)"
+                    }
                 )
+                if (shouldEnsureUser) {
+                    refreshAll()
+                }
             }.onFailure { err ->
                 _ui.value = _ui.value.copy(busyMessage = null, bannerError = "Создание приглашения: ${err.message}")
             }
@@ -776,16 +974,119 @@ class WireTireController(private val appContext: Context) {
     }
 
     fun clearGeneratedInvite() {
-        _ui.value = _ui.value.copy(generatedInviteUri = null)
+        _ui.value = _ui.value.copy(generatedInviteUri = null, generatedInviteTargetDevice = null)
+    }
+
+    fun onCaBackupFileLoaded(content: String) {
+        _ui.value = _ui.value.copy(
+            stagedCaBackupContent = content,
+            bannerError = null,
+            toastMessage = "Файл загружен. Введите пароль резервной копии (если файл зашифрован) и нажмите «Импортировать»."
+        )
+    }
+
+    fun onCaBackupFileError(errorMessage: String) {
+        _ui.value = _ui.value.copy(bannerError = "Чтение файла CA: $errorMessage")
+    }
+
+    fun updateStagedCaBackupContent(content: String) {
+        _ui.value = _ui.value.copy(stagedCaBackupContent = content, bannerError = null)
+    }
+
+    fun importCaKey(rawContent: String, passphrase: String) {
+        val cur = _ui.value
+        if (!cur.isOwner) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Проверка и сохранение ключа CA в Keystore…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    KeystoreVault.unsealSecretsIfNeeded(appContext)
+                    GoBridge.importCa(cfgDir, rawContent, passphrase)
+                    KeystoreVault.sealSecrets(appContext)
+                }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    stagedCaBackupContent = "",
+                    keystoreBacked = KeystoreVault.isVaultBacked(appContext),
+                    toastMessage = "Ключ подписи CA сохранён в Android Keystore"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Импорт ключа CA: ${err.message}"
+                )
+            }
+        }
+    }
+
+    fun removeLocalCaKey() {
+        val cur = _ui.value
+        if (!cur.isOwner) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Удаление ключа подписи CA с устройства…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    GoBridge.removeLocalCa(cfgDir)
+                    KeystoreVault.removeLocalCaSecret(appContext)
+                }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    toastMessage = "Ключ подписи CA удалён с телефона"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Удаление ключа CA: ${err.message}"
+                )
+            }
+        }
+    }
+
+    fun setControlEndpoint(newEndpoint: String) {
+        val clean = newEndpoint.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Переключение точки входа…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    KeystoreVault.unsealSecretsIfNeeded(appContext)
+                    GoBridge.setControlEndpoint(cfgDir, clean)
+                    KeystoreVault.sealSecrets(appContext)
+                }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    core = _ui.value.core.copy(endpoint = clean),
+                    toastMessage = "Точка входа изменена на $clean"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    busyMessage = null,
+                    bannerError = "Смена точки входа: ${err.message}"
+                )
+            }
+        }
     }
 
     fun approveEnrollment(enrollmentId: String, fingerprint: String) {
         val cur = _ui.value
-        if (!cur.isOwner || cur.isControlOffline) return
+        if (!cur.isOwner) return
         scope.launch {
             _ui.value = _ui.value.copy(busyMessage = "Одобрение заявки…", bannerError = null)
             val res = withContext(Dispatchers.IO) {
-                runCatching { GoBridge.approveEnrollment(cfgDir, enrollmentId, fingerprint) }
+                runCatching {
+                    KeystoreVault.unsealSecretsIfNeeded(appContext)
+                    GoBridge.approveEnrollment(cfgDir, enrollmentId, fingerprint)
+                    KeystoreVault.sealSecrets(appContext)
+                }
             }
             res.onSuccess {
                 _ui.value = _ui.value.copy(busyMessage = null, toastMessage = "Заявка одобрена")
@@ -798,7 +1099,7 @@ class WireTireController(private val appContext: Context) {
 
     fun revokeDevice(deviceId: String) {
         val cur = _ui.value
-        if (!cur.isOwner || cur.isControlOffline) return
+        if (!cur.isOwner) return
         scope.launch {
             _ui.value = _ui.value.copy(busyMessage = "Отзыв устройства $deviceId…", bannerError = null)
             val res = withContext(Dispatchers.IO) {
@@ -813,7 +1114,39 @@ class WireTireController(private val appContext: Context) {
         }
     }
 
+    fun deleteDevice(deviceId: String) {
+        val cur = _ui.value
+        val cleanId = deviceId.trim()
+        if (cur.isRevoked || cleanId.isEmpty()) return
+        val targetDev = cur.core.devices.firstOrNull { it.deviceId == cleanId }
+        if (!cur.isOwner && (targetDev == null || targetDev.userId != cur.core.userId)) return
+        scope.launch {
+            _ui.value = _ui.value.copy(busyMessage = "Удаление записи об устройстве $cleanId…", bannerError = null)
+            val res = withContext(Dispatchers.IO) {
+                runCatching { GoBridge.deleteDevice(cfgDir, cleanId) }
+            }
+            res.onSuccess {
+                _ui.value = _ui.value.copy(busyMessage = null, toastMessage = "Устройство $cleanId удалено")
+                refreshAll()
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(busyMessage = null, bannerError = "Удаление устройства: ${err.message}")
+            }
+        }
+    }
+
     fun prepareVpnIntent(): android.content.Intent? = VpnService.prepare(appContext)
+
+    fun setAutoReconnectOnBoot(enabled: Boolean) {
+        policyStore.saveAutoReconnectOnBoot(enabled)
+        _ui.value = _ui.value.copy(
+            autoReconnectOnBoot = enabled,
+            toastMessage = if (enabled) {
+                "Автоподключение после загрузки включено"
+            } else {
+                "Автоподключение после загрузки отключено"
+            }
+        )
+    }
 
     fun dismissRouteCheck() {
         _ui.value = _ui.value.copy(routeCheck = null)
@@ -826,7 +1159,7 @@ class WireTireController(private val appContext: Context) {
                 KeystoreVault.clearProfile(appContext)
                 GoBridge.init(cfgDir)
             }
-            policyStore.saveLastRoute("", 0L)
+            policyStore.saveLastRoute("", 0L, "", desiredActive = false)
             _ui.value = _ui.value.copy(
                 activeTab = AppTab.ROUTES,
                 ownerScreenOpen = false,
@@ -834,6 +1167,7 @@ class WireTireController(private val appContext: Context) {
                 routeCheck = null,
                 invitePreview = null,
                 generatedInviteUri = null,
+                generatedInviteTargetDevice = null,
                 applyPromptRouteId = null,
                 applyPromptRevision = 0L,
                 pendingConnectRouteId = null,

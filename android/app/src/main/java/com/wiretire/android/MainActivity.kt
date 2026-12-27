@@ -2,6 +2,7 @@ package com.wiretire.android
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -85,6 +86,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val importCaLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val input = contentResolver.openInputStream(uri)
+                ?: error("Не удалось открыть файл ключа CA")
+            val bytes = input.use { stream ->
+                val buf = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > 256 * 1024) {
+                        error("Файл слишком большой для резервной копии ключа CA")
+                    }
+                    buf.write(chunk, 0, read)
+                }
+                buf.toByteArray()
+            }
+            bytes.toString(Charsets.UTF_8)
+        }.onSuccess { content ->
+            controller.onCaBackupFileLoaded(content)
+        }.onFailure { err ->
+            controller.onCaBackupFileError(err.message ?: "не удалось прочитать файл CA")
+        }
+    }
+
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -96,6 +127,7 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         controller = WireTireController(applicationContext)
+        handleInviteDeepLink(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -121,13 +153,31 @@ class MainActivity : ComponentActivity() {
                 },
                 onImportAppPolicy = {
                     importPolicyLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onImportCaBackupFile = {
+                    importCaLauncher.launch(arrayOf("application/json", "application/x-pem-file", "text/plain", "*/*"))
                 }
             )
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleInviteDeepLink(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         controller.refreshAll()
+    }
+
+    private fun handleInviteDeepLink(intent: Intent?) {
+        val dataStr = intent?.dataString?.trim().orEmpty()
+        if (dataStr.startsWith("wiretire-invite://") || dataStr.startsWith("wiretire://")) {
+            if (!controller.ui.value.core.enrolled) {
+                controller.previewInvite(dataStr)
+            }
+        }
     }
 }

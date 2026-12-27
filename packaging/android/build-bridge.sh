@@ -6,6 +6,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [[ -z "${ANDROID_SDK_ROOT}" && -f "${ROOT_DIR}/android/local.properties" ]]; then
+  ANDROID_SDK_ROOT="$(awk -F= '/^sdk\.dir=/{print $2}' "${ROOT_DIR}/android/local.properties" | tr -d '\r')"
+fi
+if [[ -z "${ANDROID_SDK_ROOT}" && -d "${HOME}/Library/Android/sdk" ]]; then
+  ANDROID_SDK_ROOT="${HOME}/Library/Android/sdk"
+fi
 NDK_VERSION="${NDK_VERSION:-27.2.12479018}"
 NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:+${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}}}"
 if [[ -z "${NDK_DIR}" ]]; then

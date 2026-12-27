@@ -18,6 +18,7 @@ import (
 	pb "wiretire/api/v1"
 	"wiretire/internal/control"
 	"wiretire/internal/pki"
+	"wiretire/internal/qrcode"
 	"wiretire/internal/recovery"
 )
 
@@ -25,6 +26,9 @@ const version = "0.1.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
+		if maybeRunImplicitOSService() {
+			return
+		}
 		printUsage()
 		os.Exit(2)
 	}
@@ -76,6 +80,8 @@ func main() {
 		runWatch(os.Args[2:])
 	case "daemon":
 		runDaemon(os.Args[2:])
+	case "service":
+		runService(os.Args[2:])
 	case "ca":
 		runCA(os.Args[2:])
 	case "owner":
@@ -116,8 +122,8 @@ Quick start (single profile):
   3. Check, connect, observe, disconnect:
        wiretire routes
        wiretire route check work
-       wiretire connect work --socks 1081 --autostart
-       wiretire connect reserve --socks 1082
+       wiretire connect work --socks 23480 --autostart
+       wiretire connect reserve --socks 23481
        wiretire connect daily --system
        wiretire status [--json]
        wiretire watch
@@ -287,6 +293,8 @@ func runInvite(args []string) {
 	kind := fs.String("kind", "device", "invite kind: device|node")
 	ttl := fs.Duration("ttl", control.DefaultInviteTTL, "invite TTL")
 	outFile := fs.String("out", "", "optional 0600 file path to write invite bundle")
+	showQR := fs.Bool("qr", false, "render scannable QR code in terminal")
+	qrSVGOut := fs.String("qr-svg", "", "optional file path to write QR code SVG")
 	jsonOut := fs.Bool("json", false, "JSON output")
 	_ = fs.Parse(args[1:])
 
@@ -302,15 +310,23 @@ func runInvite(args []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Probe active server TLS fingerprint so the invitee pins the server certificate too.
+	// Collect all enabled controller node endpoints across the cluster so the invitee can enroll
+	// via ANY reachable node even if one or more nodes are blocked/unreachable.
 	caPEM, err := os.ReadFile(filepath.Join(*cfgDir, "ca.crt"))
 	if err != nil {
 		die("read ca.crt: %v", err)
 	}
-	serverFP, err := probeServerCertFP(ctx, prof.Endpoint, caPEM)
+	caPubB64, _ := pki.ExtractCAPubKeyBase64(caPEM)
+	preferredEP := prof.Endpoint
+	if strings.TrimSpace(*endpoint) != "" {
+		preferredEP = strings.TrimSpace(*endpoint)
+	}
+	clusterEPs := control.CollectClusterControlEndpoints(ctx, cc, preferredEP)
+	chosenEP, serverFP, err := control.ProbeAnyServerCertFP(ctx, prof.NetworkID, clusterEPs, caPEM, nil)
 	if err != nil {
 		die("probe server fingerprint: %v", err)
 	}
+	orderedEPs := control.CollectClusterControlEndpoints(ctx, cc, chosenEP)
 
 	reqID, _ := pki.GenerateRandomID("invreq")
 	resp, err := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
@@ -330,8 +346,10 @@ func runInvite(args []string) {
 		InviteToken:       resp.GetInviteToken(),
 		Kind:              *kind,
 		TargetUserID:      *userID,
-		Endpoint:          prof.Endpoint,
+		Endpoint:          chosenEP,
+		Endpoints:         orderedEPs,
 		ServerFingerprint: serverFP,
+		CAPubKey:          caPubB64,
 		ExpiresAt:         time.Unix(0, resp.GetExpiresAtUnixNs()).UTC(),
 	}
 	uri, err := bundle.EncodeManual()
@@ -341,6 +359,15 @@ func runInvite(args []string) {
 	if *outFile != "" {
 		if err := os.WriteFile(*outFile, []byte(uri+"\n"), 0o600); err != nil {
 			die("write invite file: %v", err)
+		}
+	}
+	if *qrSVGOut != "" {
+		svg, serr := qrcode.EncodeSVG(uri, 4)
+		if serr != nil {
+			die("encode QR SVG: %v", serr)
+		}
+		if err := os.WriteFile(*qrSVGOut, []byte(svg+"\n"), 0o600); err != nil {
+			die("write QR SVG: %v", err)
 		}
 	}
 	if *jsonOut {
@@ -356,6 +383,11 @@ func runInvite(args []string) {
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(out)
 		return
+	}
+	if *showQR {
+		if termQR, qerr := qrcode.EncodeTerminalUTF8(uri); qerr == nil {
+			fmt.Print(termQR)
+		}
 	}
 	if *outFile != "" {
 		fmt.Printf("Invite %s written to %s (expires %s)\n", bundle.InviteID, *outFile, bundle.ExpiresAt.Format(time.RFC3339))
@@ -624,9 +656,31 @@ func runNodes(args []string) {
 
 func runNode(args []string) {
 	if len(args) == 0 {
-		die("usage: wiretire node <set-label|set-enabled|remove|rotate-cert> ...")
+		die("usage: wiretire node <set-label|set-endpoints|set-enabled|remove|rotate-cert> ...")
 	}
 	switch args[0] {
+	case "set-endpoints":
+		fs := flag.NewFlagSet("node set-endpoints", flag.ExitOnError)
+		cfgDir := fs.String("config-dir", defaultConfigDir(), "owner client profile directory")
+		endpoint := fs.String("endpoint", "", "optional override server endpoint host:port")
+		nodeID := fs.String("node", "", "node_id")
+		eps := fs.String("endpoints", "", "comma-separated advertised host:port endpoints (first is primary entry IP)")
+		_ = fs.Parse(args[1:])
+		if *cfgDir == "" || strings.TrimSpace(*nodeID) == "" || strings.TrimSpace(*eps) == "" {
+			die("--config-dir, --node, and --endpoints are required")
+		}
+		cc, prof, err := control.DialClientDirEndpoint(*cfgDir, *endpoint, nil)
+		if err != nil {
+			die("connect: %v", err)
+		}
+		defer cc.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		updated, rev, err := control.SetNodeEndpoints(ctx, cc, prof.NetworkID, *nodeID, strings.Split(*eps, ","))
+		if err != nil {
+			die("set-endpoints: %v", err)
+		}
+		fmt.Printf("Node %s endpoints=%v rev=%d\n", updated.GetNodeId(), updated.GetEndpoints(), rev)
 	case "set-label", "rename":
 		fs := flag.NewFlagSet("node set-label", flag.ExitOnError)
 		cfgDir := fs.String("config-dir", defaultConfigDir(), "owner client profile directory")

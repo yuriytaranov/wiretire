@@ -1,6 +1,6 @@
 # WireTire
 
-Личная многоузловая VPN-сеть на базе **AmneziaWG** с ручным конструктором маршрутов, единым серверным бинарником на Linux VPS, распределённым контуром управления (**HashiCorp Raft** + **gRPC / mTLS**) и клиентами для **Linux CLI** и **Android**.
+Личная многоузловая VPN-сеть на базе **AmneziaWG** с ручным конструктором маршрутов, единым серверным бинарником на Linux VPS, распределённым контуром управления (**HashiCorp Raft** + **gRPC / mTLS**) и клиентами для **macOS**, **Linux**, **Windows** и **Android**.
 
 ## Ключевые возможности
 
@@ -9,8 +9,8 @@
 - **Единый серверный узел (`wiretire-server`):** любая Linux-нода может совмещать роли входного узла, транзитного релея, выходного узла (`Exit`) и контроллера Raft. Управление доступно через любую присоединённую ноду.
 - **Изоляция ключей и управление доступом:** закрытый ключ корневого центра сертификации (`ca.key`) хранится только у владельца сети (с зашифрованным резервным экспортом Argon2id + AES-256-GCM) и никогда не реплицируется в Raft. Новые узлы и устройства подключаются по одноразовым приглашениям с подтверждением отпечатка и независимым отзывом.
 - **Одновременная работа режимов на клиенте:**
-  - **Linux CLI (`wiretire` + `wiretire-syshelper`):** до одного системного VPN (TUN, policy routing, `nftables` kill-switch, защита от утечек DNS/IPv6) и нескольких независимых локальных `SOCKS5`-прокси на закреплённых портах одновременно.
-  - **Android (`android/`):** нативный клиент на Kotlin / Jetpack Compose с `VpnService`, общим Go-ядром (JNI, выравнивание ELF-сегментов `16 KiB`), хранением секретов в Android Keystore и общей политикой выбора приложений (`all` / `include` / `exclude`).
+  - **Настольные ОС (`macOS`, `Windows`, `Linux`):** системная или пользовательская служба (`launchd` / `services.msc` / `systemd`), утилита `wiretirectl` и нативные клиенты (`SwiftUI` + `MenuBarExtra` на macOS, нативный `C++17 / Direct2D / Win32` на Windows, треи и расширения `KDE Plasma` / `GNOME` на Linux). До одного основного системного VPN и нескольких независимых локальных `SOCKS5`-туннелей одновременно.
+  - **Android (`android/`):** нативный клиент на Kotlin / Jetpack Compose с `VpnService`, автоподключением после загрузки ОС, общим Go-ядром (JNI, выравнивание ELF-сегментов `16 KiB`), хранением секретов в Android Keystore и политикой выбора приложений (`all` / `include` / `exclude`).
 
 ## Структура репозитория
 
@@ -18,15 +18,20 @@
 .
 ├── api/v1/                     # Protobuf / gRPC контракты контура управления
 ├── cmd/
-│   ├── wiretire/               # Клиентский CLI и локальный демон
+│   ├── wiretire/               # Клиентская служба (launchd / systemd / services.msc) и CLI
+│   ├── wiretirectl/            # Утилита управления службой через Unix-сокет и systemd
+│   ├── wiretire-desktop/       # Единый GUI-клиент и системный трей (macOS / Windows / Linux)
 │   ├── wiretire-server/        # Единый серверный узел (Controller + Relay + Exit)
 │   ├── wiretire-syshelper/     # Привилегированный системный помощник Linux (узкий Unix IPC)
 │   ├── wiretire-android-bridge/# C-shared мост клиентского Go-ядра для Android JNI
 │   └── wiretire-lab-tool/      # Вспомогательные утилиты стенда и нагрузочных проверок
-├── internal/                   # Пакеты Go: Raft/FSM, PKI/mTLS, AWG, Relay, SOCKS5, IPC, диагностика
+├── internal/                   # Пакеты Go: Raft/FSM, PKI/mTLS, AWG, Relay, SOCKS5, IPC, Desktop UI
 ├── android/                    # Нативное Android-приложение (Kotlin, Jetpack Compose, JNI)
 ├── packaging/
-│   ├── linux/build-deb.sh      # Сборка пакетов wiretire-client и wiretire-server (.deb)
+│   ├── icons/                  # Генерация векторной и растровой символики для всех платформ
+│   ├── macos/                  # Нативный SwiftUI/AppKit клиент и сборка .pkg / .dmg
+│   ├── windows/                # Нативный C++17 Win32/Direct2D клиент и сборка .msi
+│   ├── linux/                  # Сборка .deb, виджет KDE Plasma, расширение GNOME и трей XDG
 │   └── android/build-bridge.sh # Кросс-компиляция Go/JNI библиотек (.so, 16 KiB page-aligned)
 ├── examples/                   # Синтетические примеры модели сети и клиентских привязок
 ├── test/                       # Локальные проверки и изолированный сетевой стенд (netns / Lima)
@@ -41,8 +46,15 @@
 # Модульные тесты с детектором гонок
 make test-unit
 
-# Сборка бинарников под текущую ОС в ./bin
+# Сборка бинарников под текущую ОС в ./bin и установка в /usr/local
 make build
+sudo make install
+
+# Сборка установочных пакетов для настольных ОС
+make build-macos-pkg      # dist/macos/WireTire-0.1.0-arm64.pkg (системная служба + WireTire.app)
+make build-macos-dmg      # dist/macos/WireTire-0.1.0-arm64.dmg
+make build-linux-deb      # dist/linux/wiretire-{client,server}_0.1.0_{amd64,arm64}.deb
+make build-windows-msi    # dist/windows/wiretire-client-0.1.0-amd64.msi
 
 # Кросс-компиляция серверных и клиентских бинарников для Linux
 make build-linux-amd64
@@ -100,4 +112,5 @@ make build-android-apk
 - [Модель доверия, права и отзыв доступа](docs/trust.md)
 - [Контракты API, состояние и CLI](docs/contracts.md)
 - [Поведение клиентов](docs/clients.md)
+- [Настольные клиенты: macOS, Linux, Windows, сборка и установка](docs/desktop.md)
 - [Эксплуатационный регламент (Runbook)](docs/runbook.md)

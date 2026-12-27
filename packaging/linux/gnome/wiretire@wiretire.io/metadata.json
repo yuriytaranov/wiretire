@@ -1,0 +1,11 @@
+{
+  "uuid": "wiretire@wiretire.io",
+  "name": "WireTire VPN & SOCKS5",
+  "description": "Индикатор маршрутов WireTire для верхней панели GNOME (управление через Unix-сокет)",
+  "shell-version": [
+    "45",
+    "46",
+    "47"
+  ],
+  "version": 1
+}

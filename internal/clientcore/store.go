@@ -13,12 +13,17 @@ import (
 	"wiretire/internal/model"
 )
 
+// DefaultSocksBasePort is WireTire's unassigned high loopback SOCKS5 base port (avoiding crowded 1080/1081).
+const DefaultSocksBasePort uint16 = 23480
+
 // localConfigFile stores strictly device-local settings (NEVER synced to Raft or shared config).
 type localConfigFile struct {
 	DeviceID             string                        `json:"device_id"`
 	AllowedRemoteEntries []string                      `json:"allowed_remote_entries,omitempty"`
+	PrimarySystemRouteID string                        `json:"primary_system_route_id,omitempty"`
 	DesiredSystemRouteID string                        `json:"desired_system_route_id,omitempty"`
 	Bindings             map[string]model.LocalBinding `json:"bindings,omitempty"`
+	AutostartModes       map[string]RunMode            `json:"autostart_modes,omitempty"`
 	AndroidPolicy        *model.AndroidPolicy          `json:"android_policy,omitempty"`
 }
 
@@ -99,7 +104,7 @@ func loadOrCreateRouteAWGKey(configDir, routeID string) (awg.Key, error) {
 	return priv, nil
 }
 
-// pickDefaultSocksPort selects the first loopback port >= 1081 not already assigned to another local binding.
+// pickDefaultSocksPort selects the first loopback port >= DefaultSocksBasePort (23480) not already assigned to another local binding.
 func pickDefaultSocksPort(bindings map[string]model.LocalBinding, routeID string) uint16 {
 	if existing, ok := bindings[routeID]; ok && existing.SocksPort > 0 {
 		return existing.SocksPort
@@ -110,12 +115,12 @@ func pickDefaultSocksPort(bindings map[string]model.LocalBinding, routeID string
 			used[b.SocksPort] = true
 		}
 	}
-	for p := uint16(1081); p < 65000; p++ {
+	for p := DefaultSocksBasePort; p < 65000; p++ {
 		if !used[p] {
 			return p
 		}
 	}
-	return 1081
+	return DefaultSocksBasePort
 }
 
 func sortedBindings(m map[string]model.LocalBinding) []model.LocalBinding {

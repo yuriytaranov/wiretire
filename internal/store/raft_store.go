@@ -127,9 +127,9 @@ func OpenRaftStore(opts RaftOptions) (*RaftStore, error) {
 
 	cfg := raft.DefaultConfig()
 	cfg.LocalID = raft.ServerID(opts.NodeID)
-	cfg.HeartbeatTimeout = defaultDur(opts.HeartbeatTimeout, 400*time.Millisecond)
-	cfg.ElectionTimeout = defaultDur(opts.ElectionTimeout, 400*time.Millisecond)
-	cfg.LeaderLeaseTimeout = defaultDur(opts.LeaderLeaseTimeout, 250*time.Millisecond)
+	cfg.HeartbeatTimeout = defaultDur(opts.HeartbeatTimeout, 800*time.Millisecond)
+	cfg.ElectionTimeout = defaultDur(opts.ElectionTimeout, 800*time.Millisecond)
+	cfg.LeaderLeaseTimeout = defaultDur(opts.LeaderLeaseTimeout, 450*time.Millisecond)
 	cfg.CommitTimeout = defaultDur(opts.CommitTimeout, 50*time.Millisecond)
 	cfg.SnapshotInterval = defaultDur(opts.SnapshotInterval, 30*time.Second)
 	if opts.SnapshotThreshold > 0 {
