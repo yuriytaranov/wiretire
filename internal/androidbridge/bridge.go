@@ -576,6 +576,7 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 	e.ctrlObserved = now
 	e.mu.Unlock()
 	snap.ControlState = ctrlSt
+	snap.ControlLastError = ""
 	snap.ControlObservedAt = now.Format(time.RFC3339)
 
 	for _, r := range rResp.GetRoutes() {

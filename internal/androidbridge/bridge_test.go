@@ -197,9 +197,14 @@ func TestAndroidBridge_UsersGrantsDevicesCAImportEndpointSwitchAndOfflineCache(t
 	}
 
 	// 6. Verify GetState on mobile-1 sees both users (owner, guest), all 3 devices (desktop-1, mobile-1, mobile-2), and active grant!
+	// A previous timeout must disappear on the first successful refresh.
+	engMobile.recordControlErr(context.DeadlineExceeded)
 	snap, err := engMobile.GetState(mobileOwnerDir)
 	if err != nil {
 		t.Fatalf("GetState(mobile-1): %v", err)
+	}
+	if snap.ControlState != "connected" || snap.ControlLastError != "" {
+		t.Fatalf("first refresh after timeout: state=%s, error=%q", snap.ControlState, snap.ControlLastError)
 	}
 	if !snap.HasLocalCA || len(snap.Users) != 2 || len(snap.Devices) != 3 || len(snap.Grants) != 1 {
 		t.Fatalf("unexpected GetState snapshot: hasCA=%v users=%+v devices=%+v grants=%+v",

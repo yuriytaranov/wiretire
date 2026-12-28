@@ -2,12 +2,14 @@ package desktopsvc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	pb "wiretire/api/v1"
 	"wiretire/internal/awg"
 	"wiretire/internal/clientcore"
 	"wiretire/internal/clientipc"
@@ -363,5 +365,33 @@ func TestDesktopServiceUnenrolledBootEnrollOwnerVsUserAndAutostart(t *testing.T)
 	unit := RenderSystemdUnit("/usr/bin/wiretire", ServiceModeSystem, "")
 	if !strings.Contains(unit, "WantedBy=multi-user.target") || !strings.Contains(unit, "daemon --mode system") {
 		t.Fatalf("unexpected systemd unit:\n%s", unit)
+	}
+}
+
+func TestControlRefreshAfterTimeout(t *testing.T) {
+	st := DesktopState{ControlState: clientcore.ControlConnected}
+	st.setControlResult(nil, context.DeadlineExceeded)
+	if st.ControlState != clientcore.ControlUnreachable || st.ControlLastError != context.DeadlineExceeded.Error() {
+		t.Fatalf("timeout: state=%s error=%q", st.ControlState, st.ControlLastError)
+	}
+	for _, stale := range []bool{false, true} {
+		cached := DesktopState{ControlState: clientcore.ControlConnected}
+		out := mergeLiveSessionsIntoCached(cached, st, nil, nil)
+		if out.ControlState != st.ControlState || out.ControlLastError != st.ControlLastError {
+			t.Fatal("cached catalog hid the current timeout")
+		}
+		out.setControlResult(&pb.ReadMeta{ConfigRevision: 7, Stale: stale}, nil)
+		want := clientcore.ControlConnected
+		if stale {
+			want = clientcore.ControlDegraded
+		}
+		if out.ControlState != want || out.ControlLastError != "" || out.ConfigRevision != 7 {
+			t.Fatalf("refresh: state=%s error=%q revision=%d", out.ControlState, out.ControlLastError, out.ConfigRevision)
+		}
+	}
+	st.setControlResult(nil, errors.New("device_revoked"))
+	st.setControlResult(nil, context.DeadlineExceeded)
+	if st.ControlState != clientcore.ControlRevoked {
+		t.Fatal("transient error masked a revoked device")
 	}
 }

@@ -349,6 +349,28 @@ func (m *Manager) dialControl(ctx context.Context) (*grpc.ClientConn, control.Cl
 	return cc, prof, nil
 }
 
+// Keep the state and error from the same observation. BuildState starts with a
+// background snapshot, then may get a newer answer from ListRoutes.
+func (st *DesktopState) setControlResult(meta *pb.ReadMeta, err error) {
+	if err != nil {
+		if st.ControlState == clientcore.ControlRevoked || isCertOrAuthRejectedError(err) {
+			st.ControlState = clientcore.ControlRevoked
+		} else {
+			st.ControlState = clientcore.ControlUnreachable
+		}
+		st.ControlLastError = err.Error()
+		return
+	}
+	st.ControlState = clientcore.ControlConnected
+	st.ControlLastError = ""
+	if meta != nil {
+		st.ConfigRevision = meta.GetConfigRevision()
+		if meta.GetStale() {
+			st.ControlState = clientcore.ControlDegraded
+		}
+	}
+}
+
 // BuildState constructs the full role-aware DesktopState.
 // Network management data (Owner field) is populated ONLY when the authenticated user has UserRole == OWNER.
 func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopState {
@@ -425,28 +447,31 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 	cachedAge := time.Since(m.cachedAt)
 	m.mu.RUnlock()
 
-	if !forceRefresh && cached != nil && cachedAge < 2500*time.Millisecond && cached.DeviceID == prof.DeviceID {
+	if !forceRefresh && st.ControlState != clientcore.ControlRevoked && cached != nil && cachedAge < 2500*time.Millisecond && cached.DeviceID == prof.DeviceID {
 		return mergeLiveSessionsIntoCached(*cached, st, sessionByRoute, localEntryHealth)
 	}
 
 	rpcCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
-	cc, _, derr := m.dialControl(rpcCtx)
-	if derr != nil {
-		rejected := isCertOrAuthRejectedError(derr)
-		if cached != nil && cached.DeviceID == prof.DeviceID && !rejected {
-			out := mergeLiveSessionsIntoCached(*cached, st, sessionByRoute, localEntryHealth)
-			if st.ControlState == "" {
-				out.ControlState = clientcore.ControlUnreachable
-			}
-			out.ControlLastError = derr.Error()
-			return out
+	cc, _, refreshErr := m.dialControl(rpcCtx)
+	var lr *pb.ListRoutesResponse
+	if refreshErr == nil {
+		defer cc.Close()
+		lr, refreshErr = pb.NewRoutesServiceClient(cc).ListRoutes(rpcCtx, &pb.ListRoutesRequest{})
+	}
+	st.setControlResult(lr.GetMeta(), refreshErr)
+	if refreshErr != nil {
+		// Never restore owner views from the catalog on an explicit access denial.
+		code := status.Code(refreshErr)
+		if st.ControlState == clientcore.ControlRevoked || code == codes.PermissionDenied || code == codes.Unauthenticated {
+			m.invalidateCache()
+			st.Routes = buildOfflineRoutes(sessionByRoute)
+			return st
 		}
-		if rejected {
-			st.ControlState = clientcore.ControlRevoked
+		if cached != nil && cached.DeviceID == prof.DeviceID {
+			return mergeLiveSessionsIntoCached(*cached, st, sessionByRoute, localEntryHealth)
 		}
-		st.ControlLastError = derr.Error()
 		// Offline fallback from local sessions + local CA hint
 		st.Role = "user"
 		if hasLocalCA || prof.HasCA {
@@ -464,50 +489,37 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 		st.Routes = buildOfflineRoutes(sessionByRoute)
 		return st
 	}
-	defer cc.Close()
 
 	// 1. Routes
 	routeMap := make(map[string]DesktopRouteView)
-	if lr, lerr := pb.NewRoutesServiceClient(cc).ListRoutes(rpcCtx, &pb.ListRoutesRequest{}); lerr == nil {
-		st.ControlState = clientcore.ControlConnected
-		if lr.GetMeta() != nil {
-			st.ConfigRevision = lr.GetMeta().GetConfigRevision()
-			if lr.GetMeta().GetStale() {
-				st.ControlState = clientcore.ControlDegraded
+	for _, r := range lr.GetRoutes() {
+		rvView := DesktopRouteView{
+			RouteID:        r.GetRouteId(),
+			Name:           r.GetName(),
+			OwnerID:        r.GetOwnerId(),
+			ActiveRevision: r.GetActiveRevision(),
+			LatestRevision: r.GetLatestRevision(),
+			Mode:           clientcore.ModeOff,
+			VPNState:       clientcore.VPNOff,
+			Relays:         []string{},
+		}
+		targetRev := r.GetActiveRevision()
+		if targetRev == 0 {
+			targetRev = r.GetLatestRevision()
+		}
+		for _, rv := range r.GetRevisions() {
+			rvView.Revisions = append(rvView.Revisions, androidbridge.RouteRevDTO{
+				Revision: rv.GetRevision(),
+				Relays:   append([]string(nil), rv.GetRelays()...),
+				ExitID:   rv.GetExitId(),
+				State:    strings.ToLower(strings.TrimPrefix(rv.GetState().String(), "ROUTE_REVISION_STATE_")),
+			})
+			if rv.GetRevision() == targetRev {
+				rvView.Relays = append([]string(nil), rv.GetRelays()...)
+				rvView.ExitID = rv.GetExitId()
 			}
 		}
-		for _, r := range lr.GetRoutes() {
-			rvView := DesktopRouteView{
-				RouteID:        r.GetRouteId(),
-				Name:           r.GetName(),
-				OwnerID:        r.GetOwnerId(),
-				ActiveRevision: r.GetActiveRevision(),
-				LatestRevision: r.GetLatestRevision(),
-				Mode:           clientcore.ModeOff,
-				VPNState:       clientcore.VPNOff,
-				Relays:         []string{},
-			}
-			targetRev := r.GetActiveRevision()
-			if targetRev == 0 {
-				targetRev = r.GetLatestRevision()
-			}
-			for _, rv := range r.GetRevisions() {
-				rvView.Revisions = append(rvView.Revisions, androidbridge.RouteRevDTO{
-					Revision: rv.GetRevision(),
-					Relays:   append([]string(nil), rv.GetRelays()...),
-					ExitID:   rv.GetExitId(),
-					State:    strings.ToLower(strings.TrimPrefix(rv.GetState().String(), "ROUTE_REVISION_STATE_")),
-				})
-				if rv.GetRevision() == targetRev {
-					rvView.Relays = append([]string(nil), rv.GetRelays()...)
-					rvView.ExitID = rv.GetExitId()
-				}
-			}
-			routeMap[rvView.RouteID] = rvView
-		}
-	} else if isCertOrAuthRejectedError(lerr) {
-		st.ControlState = clientcore.ControlRevoked
-		st.ControlLastError = lerr.Error()
+		routeMap[rvView.RouteID] = rvView
 	}
 
 	// 2. Topology Graph
