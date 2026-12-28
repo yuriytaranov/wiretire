@@ -11,7 +11,9 @@ set -euo pipefail
 # Does NOT modify the build host's system during build.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${WIRETIRE_VERSION:-0.1.0}"
+VERSION="${WIRETIRE_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
+UPDATE_URL="${WIRETIRE_UPDATE_URL:-https://yuriytaranov.github.io/wiretire/release.json}"
+GO_LDFLAGS="-X wiretire/internal/buildinfo.Version=${VERSION} -X wiretire/internal/buildinfo.DefaultUpdateURL=${UPDATE_URL}"
 ARCH="${WIRETIRE_DARWIN_ARCH:-$(uname -m)}"
 if [[ "${ARCH}" == "x86_64" ]]; then
   GOARCH="amd64"
@@ -47,12 +49,12 @@ MACOS_DIR="${APP_DIR}/Contents/MacOS"
 RES_DIR="${APP_DIR}/Contents/Resources"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
-echo "[macos-pkg] Building Go binaries for darwin/${GOARCH}..."
+echo "[macos-pkg] Building Go binaries for darwin/${GOARCH} (v${VERSION})..."
 (
   cd "${ROOT_DIR}"
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretire" ./cmd/wiretire
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretirectl" ./cmd/wiretirectl
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretire-desktop" ./cmd/wiretire-desktop
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretire" ./cmd/wiretire
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretirectl" ./cmd/wiretirectl
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretire-desktop" ./cmd/wiretire-desktop
 )
 
 echo "[macos-pkg] Generating AppIcon.icns..."
@@ -352,7 +354,7 @@ cat >"${DIST_XML}" <<EOF
 </installer-gui-script>
 EOF
 
-PKG_OUT="${OUT_DIR}/WireTire-${VERSION}-${ARCH}.pkg"
+PKG_OUT="${OUT_DIR}/wiretire-macos-${VERSION}-${ARCH}.pkg"
 rm -f "${PKG_OUT}"
 
 echo "[macos-pkg] Assembling final macOS Installer ${PKG_OUT}..."

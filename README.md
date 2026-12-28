@@ -50,11 +50,13 @@ make test-unit
 make build
 sudo make install
 
-# Сборка установочных пакетов для настольных ОС
-make build-macos-pkg      # dist/macos/WireTire-0.1.0-arm64.pkg (системная служба + WireTire.app)
-make build-macos-dmg      # dist/macos/WireTire-0.1.0-arm64.dmg
-make build-linux-deb      # dist/linux/wiretire-{client,server}_0.1.0_{amd64,arm64}.deb
-make build-windows-msi    # dist/windows/wiretire-client-0.1.0-amd64.msi
+# Сборка установочных пакетов (версия читается из ./VERSION)
+make build-macos-pkg      # dist/macos/wiretire-macos-<ver>-arm64.pkg (системная служба + WireTire.app)
+make build-macos-dmg      # dist/macos/wiretire-macos-<ver>-arm64.dmg
+make build-linux-deb      # dist/linux/wiretire-{client,server}_<ver>_{amd64,arm64}.deb
+make build-windows-msi    # dist/windows/wiretire-windows-<ver>-amd64.msi
+make build-android-apk    # dist/android/wiretire-android-<ver>.apk (подписанный release APK)
+make release-manifest     # dist/SHA256SUMS.txt + docs/release.json для GitHub Pages
 
 # Кросс-компиляция серверных и клиентских бинарников для Linux
 make build-linux-amd64
@@ -74,13 +76,21 @@ make build-linux-deb
 
 ### Android APK
 
-Требования: **JDK 17**, **Android SDK** и **Android NDK r27+**.
+Требования: **JDK 17+**, **Android SDK**, **Android NDK r27+** и постоянный релизный ключ подписи вне репозитория (`~/.config/wiretire-release/`).
 
 ```bash
+# Однократная генерация 60-летнего релизного ключа подписи вне репозитория:
+make android-release-keygen
+
+# Сборка подписанного release APK (dist/android/wiretire-android-<ver>.apk):
 make build-android-apk
 ```
 
-Скрипт `packaging/android/build-bridge.sh` собирает `libwiretire_go.so` и `libwiretire_jni.so` для `arm64-v8a` и `x86_64` с проверкой выравнивания сегментов `LOAD` по границе `16 KiB` (`0x4000`), после чего Gradle выполняет модульные тесты и собирает APK.
+Скрипт `packaging/android/build-bridge.sh` собирает `libwiretire_go.so` и `libwiretire_jni.so` для `arm64-v8a` и `x86_64` с проверкой выравнивания сегментов `LOAD` по границе `16 KiB` (`0x4000`), после чего Gradle выполняет модульные тесты и собирает подписанный релизный APK.
+
+### Проверка обновлений (`release.json`)
+
+Клиенты для **Android**, **macOS** и **Windows** периодически проверяют статический манифест `release.json` на GitHub Pages (с контрольными суммами `SHA-256` и прямыми HTTPS-ссылками на `.apk`, `.pkg`, `.msi`) и при выходе новой версии показывают ненавязчивую нижнюю плашку с кнопками **«Отложить»** и **«Скачать»** (без фоновых push-служб и сторонних SDK). На **Linux** встроенная проверка отключена в пользу пакетов `.deb`. Источник обновлений можно переопределить как при сборке форка (`WIRETIRE_UPDATE_URL=https://<fork>.github.io/wiretire/release.json`), так и прямо в настройках устройства внутри приложения.
 
 ## Инициализация сети (пример)
 

@@ -7,7 +7,7 @@ set -euo pipefail
 # and both system-mode (wiretire.service + wiretire-syshelper.service) and user-mode (wiretire-daemon.service) systemd units.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${WIRETIRE_VERSION:-0.1.0}"
+VERSION="${WIRETIRE_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
 OUT_DIR="${ROOT_DIR}/dist/linux"
 STAGE_ROOT="$(mktemp -d)"
 trap 'rm -rf "${STAGE_ROOT}"' EXIT
@@ -61,7 +61,10 @@ build_arch_debs() {
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-48.png" "${cli_pkg}/usr/share/icons/hicolor/48x48/apps/wiretire.png"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-128.png" "${cli_pkg}/usr/share/icons/hicolor/128x128/apps/wiretire.png"
   install -m 0644 "${ROOT_DIR}/packaging/linux/desktop/wiretire-256.png" "${cli_pkg}/usr/share/icons/hicolor/256x256/apps/wiretire.png"
-  install -m 0644 "${ROOT_DIR}/packaging/linux/kde/org.wiretire.plasma/metadata.json" "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/metadata.json"
+  sed "s/\"Version\": \"[^\"]*\"/\"Version\": \"${VERSION}\"/" \
+    "${ROOT_DIR}/packaging/linux/kde/org.wiretire.plasma/metadata.json" \
+    > "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/metadata.json"
+  chmod 0644 "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/metadata.json"
   install -m 0644 "${ROOT_DIR}/packaging/linux/kde/org.wiretire.plasma/contents/ui/main.qml" "${cli_pkg}/usr/share/plasma/plasmoids/org.wiretire.plasma/contents/ui/main.qml"
   install -m 0644 "${ROOT_DIR}/packaging/linux/gnome/wiretire@wiretire.io/metadata.json" "${cli_pkg}/usr/share/gnome-shell/extensions/wiretire@wiretire.io/metadata.json"
   install -m 0644 "${ROOT_DIR}/packaging/linux/gnome/wiretire@wiretire.io/extension.js" "${cli_pkg}/usr/share/gnome-shell/extensions/wiretire@wiretire.io/extension.js"

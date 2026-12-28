@@ -67,13 +67,13 @@ sudo make uninstall
 ```bash
 # Основной установщик macOS Installer (.pkg):
 make build-macos-pkg
-# Артефакт: dist/macos/WireTire-0.1.0-arm64.pkg
+# Артефакт: dist/macos/wiretire-macos-<ver>-arm64.pkg
 
 # Образ диска (.dmg):
 make build-macos-dmg
-# Артефакт: dist/macos/WireTire-0.1.0-arm64.dmg
+# Артефакт: dist/macos/wiretire-macos-<ver>-arm64.dmg
 ```
-Рекомендуемый способ установки на macOS — стандартный системный пакет **`WireTire-0.1.0-arm64.pkg`**:
+Рекомендуемый способ установки на macOS — стандартный системный пакет **`wiretire-macos-<ver>-arm64.pkg`**:
 1. Открывается стандартный мастер установки macOS (`Installer.app`), который **один раз** запрашивает пароль администратора / Touch ID.
 2. Устанавливает и запускает системную службу `/Library/LaunchDaemons/io.wiretire.daemon.plist` (стартует при загрузке macOS, поддерживает основной системный VPN всей ОС и локальные `SOCKS5`-туннели; автоматически переносит ранее настроенный пользовательский профиль, если он был).
 3. Устанавливает приложение `/Applications/WireTire.app` (100% нативное приложение на SwiftUI и AppKit по Apple HIG), автозапуск иконки в верхней строке меню (`/Library/LaunchAgents/io.wiretire.tray.plist`) и консольные ссылки `/usr/local/bin/wiretirectl` и `/usr/local/bin/wiretire`.
@@ -83,14 +83,14 @@ make build-macos-dmg
 ```bash
 make build-linux-deb
 # Артефакты:
-#   dist/linux/wiretire-client_0.1.0_amd64.deb
-#   dist/linux/wiretire-client_0.1.0_arm64.deb
-#   dist/linux/wiretire-server_0.1.0_amd64.deb
-#   dist/linux/wiretire-server_0.1.0_arm64.deb
+#   dist/linux/wiretire-client_<ver>_amd64.deb
+#   dist/linux/wiretire-client_<ver>_arm64.deb
+#   dist/linux/wiretire-server_<ver>_amd64.deb
+#   dist/linux/wiretire-server_<ver>_arm64.deb
 ```
 Установка на Debian / Ubuntu одной командой:
 ```bash
-sudo apt install ./wiretire-client_0.1.0_amd64.deb
+sudo apt install ./wiretire-client_<ver>_amd64.deb
 ```
 Пакет `.deb` автоматически создаёт системную группу `wiretire`, добавляет в неё текущего пользователя (`$SUDO_USER`), включает и запускает `wiretire.service` в `systemd` (сокет `/run/wiretire/daemon.sock` сразу готов к работе) и устанавливает интеграции рабочих столов:
 - **KDE Plasma:** установлен нативный виджет `org.wiretire.plasma` (`/usr/share/plasma/plasmoids/org.wiretire.plasma`). Добавьте виджет **WireTire** на панель или рабочий стол Plasma.
@@ -113,7 +113,7 @@ sudo apt install ./wiretire-client_0.1.0_amd64.deb
 ### Windows (`.msi`)
 ```bash
 make build-windows-msi
-# Артефакт: dist/windows/wiretire-client-0.1.0-amd64.msi
+# Артефакт: dist/windows/wiretire-windows-<ver>-amd64.msi
 ```
 Полноценный интерактивный мастер установки Windows Installer (`.msi`):
 1. **Пошаговый мастер («Далее → Папка установки → Установить → Готово»):** приветственный экран, выбор папки установки (по умолчанию `C:\Program Files\WireTire\` с кнопкой `Browse...`), экран подтверждения с кнопкой **`Install`** со значком UAC (стандартный запрос прав администратора Windows) и финальный экран с галочкой запуска `WireTire`.

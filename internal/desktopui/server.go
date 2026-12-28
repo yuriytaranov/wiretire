@@ -89,6 +89,9 @@ func StartBridge(opts BridgeOptions) (*BridgeServer, error) {
 	mux.HandleFunc("/api/profile/reset", b.requireAuth(b.handleProxyPOST("/v1/desktop/profile/reset")))
 	mux.HandleFunc("/api/device/invite", b.requireAuth(b.handleProxyPOST("/v1/desktop/device/invite")))
 	mux.HandleFunc("/api/device/delete", b.requireAuth(b.handleProxyPOST("/v1/desktop/device/delete")))
+	mux.HandleFunc("/api/update/check", b.requireAuth(b.handleProxyPOST("/v1/desktop/update/check")))
+	mux.HandleFunc("/api/update/postpone", b.requireAuth(b.handleProxyPOST("/v1/desktop/update/postpone")))
+	mux.HandleFunc("/api/update/config", b.requireAuth(b.handleProxyPOST("/v1/desktop/update/config")))
 	mux.HandleFunc("/api/service/status", b.requireAuth(b.handleServiceStatus))
 
 	// Owner-only endpoints (daemon also enforces requireOwner!):

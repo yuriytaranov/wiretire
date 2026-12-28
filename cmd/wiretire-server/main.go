@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/control"
 	"wiretire/internal/dataplane"
 	"wiretire/internal/diag"
@@ -22,7 +23,7 @@ import (
 	"wiretire/internal/relay"
 )
 
-const version = "0.1.0-dev"
+var version = buildinfo.Version
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")

@@ -5,7 +5,9 @@ set -euo pipefail
 # Does NOT modify host routes, DNS, firewall, or launchd services during build.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${WIRETIRE_VERSION:-0.1.0}"
+VERSION="${WIRETIRE_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
+UPDATE_URL="${WIRETIRE_UPDATE_URL:-https://yuriytaranov.github.io/wiretire/release.json}"
+GO_LDFLAGS="-X wiretire/internal/buildinfo.Version=${VERSION} -X wiretire/internal/buildinfo.DefaultUpdateURL=${UPDATE_URL}"
 ARCH="${WIRETIRE_DARWIN_ARCH:-$(uname -m)}"
 if [[ "${ARCH}" == "x86_64" ]]; then
   GOARCH="amd64"
@@ -26,12 +28,12 @@ MACOS_DIR="${APP_DIR}/Contents/MacOS"
 RES_DIR="${APP_DIR}/Contents/Resources"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
-echo "[macos-dmg] Building Go binaries for darwin/${GOARCH}..."
+echo "[macos-dmg] Building Go binaries for darwin/${GOARCH} (v${VERSION})..."
 (
   cd "${ROOT_DIR}"
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretire" ./cmd/wiretire
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretirectl" ./cmd/wiretirectl
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -o "${MACOS_DIR}/wiretire-desktop" ./cmd/wiretire-desktop
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretire" ./cmd/wiretire
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretirectl" ./cmd/wiretirectl
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${GOARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/wiretire-desktop" ./cmd/wiretire-desktop
 )
 
 echo "[macos-dmg] Generating AppIcon.icns matching Android WireTire launcher icon..."
@@ -147,7 +149,7 @@ WireTire for macOS
    /Applications/WireTire.app/Contents/MacOS/wiretirectl status
 EOF
 
-DMG_PATH="${OUT_DIR}/WireTire-${VERSION}-${ARCH}.dmg"
+DMG_PATH="${OUT_DIR}/wiretire-macos-${VERSION}-${ARCH}.dmg"
 rm -f "${DMG_PATH}"
 echo "[macos-dmg] Creating ${DMG_PATH}..."
 hdiutil create -volname "WireTire ${VERSION}" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" >/dev/null

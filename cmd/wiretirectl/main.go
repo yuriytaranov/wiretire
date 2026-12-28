@@ -14,12 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/clientcore"
 	"wiretire/internal/clientipc"
 	"wiretire/internal/desktopsvc"
 )
 
-const ctlVersion = "0.1.0"
+var ctlVersion = buildinfo.Version
 
 type targetOpts struct {
 	socket    string

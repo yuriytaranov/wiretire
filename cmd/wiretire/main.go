@@ -16,13 +16,14 @@ import (
 	"time"
 
 	pb "wiretire/api/v1"
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/control"
 	"wiretire/internal/pki"
 	"wiretire/internal/qrcode"
 	"wiretire/internal/recovery"
 )
 
-const version = "0.1.0-dev"
+var version = buildinfo.Version
 
 func main() {
 	if len(os.Args) < 2 {

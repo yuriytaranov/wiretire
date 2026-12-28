@@ -5,22 +5,81 @@ struct WireTireRootView: View {
     @ObservedObject var store: WireTireStore
 
     var body: some View {
-        Group {
-            if store.state == nil {
-                VStack(spacing: 14) {
-                    ProgressView()
-                        .controlSize(.regular)
-                    Text("Подключение к службе WireTire…")
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            Group {
+                if store.state == nil {
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Подключение к службе WireTire…")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !store.isEnrolled {
+                    EnrollmentView(store: store)
+                } else {
+                    MainNavigationView(store: store)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !store.isEnrolled {
-                EnrollmentView(store: store)
-            } else {
-                MainNavigationView(store: store)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if let upd = store.state?.update, upd.show_banner, let latest = upd.latest_version {
+                UpdateBottomBarView(store: store, update: upd, latestVersion: latest)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.18), value: store.state?.update?.show_banner == true)
         .frame(minWidth: 500, idealWidth: 540, minHeight: 540, idealHeight: 660)
+    }
+}
+
+private struct UpdateBottomBarView: View {
+    @ObservedObject var store: WireTireStore
+    let update: UpdateStatusDTO
+    let latestVersion: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 14) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.mint)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Доступно обновление v\(latestVersion)")
+                        .font(.subheadline.weight(.semibold))
+                    if let fn = update.filename, !fn.isEmpty {
+                        let shortHash = (update.sha256 ?? "").prefix(12)
+                        Text(shortHash.isEmpty ? fn : "\(fn) · sha256: \(shortHash)…")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle("Отложить", isOn: Binding(
+                    get: { update.postponed },
+                    set: { checked in
+                        store.setUpdatePostponed(checked)
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .help("Скрыть уведомление об обновлении на 24 часа")
+
+                Button("Скачать") {
+                    store.openUpdateDownloadInBrowser()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(.regularMaterial)
+        }
     }
 }
 
@@ -1955,6 +2014,56 @@ private struct DeviceSettingsView: View {
                 .disabled(store.controlEndpointInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
+            Section("Обновления") {
+                LabeledContent("Версия приложения") {
+                    Text("v\(st?.version ?? st?.update?.current_version ?? "—")")
+                        .font(.system(.body, design: .monospaced))
+                }
+                if let upd = st?.update, upd.available, let latest = upd.latest_version {
+                    LabeledContent("Доступна сборка") {
+                        HStack(spacing: 8) {
+                            Text("v\(latest)")
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(.mint)
+                            Button("Скачать") {
+                                store.openUpdateDownloadInBrowser()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                    if let sha = upd.sha256, !sha.isEmpty {
+                        LabeledContent("SHA-256") {
+                            Text(sha)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                TextField(st?.update?.default_source_url ?? "https://.../release.json", text: $store.updateSourceInput)
+                    .font(.system(.caption, design: .monospaced))
+                HStack(spacing: 10) {
+                    Button("Сохранить источник") {
+                        store.saveUpdateSourceURL(store.updateSourceInput)
+                    }
+                    .disabled(store.updateSourceInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if st?.update?.is_custom_source == true {
+                        Button("По умолчанию") {
+                            store.saveUpdateSourceURL("")
+                        }
+                    }
+
+                    Spacer()
+
+                    Button(store.isCheckingUpdate ? "Проверка…" : "Проверить обновления") {
+                        store.checkForUpdatesNow()
+                    }
+                    .disabled(store.isCheckingUpdate)
+                }
+            }
+
             Section {
                 Button(role: .destructive) {
                     store.confirmResetProfile = true
@@ -1976,6 +2085,7 @@ private struct DeviceSettingsView: View {
         }
         .onAppear {
             store.controlEndpointInput = st?.control_endpoint ?? ""
+            store.updateSourceInput = st?.update?.source_url ?? ""
         }
     }
 }
@@ -2083,6 +2193,35 @@ private struct EnrollmentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                Section("Версия и источник обновлений") {
+                    LabeledContent("Версия") {
+                        Text("v\(store.state?.version ?? store.state?.update?.current_version ?? "—")")
+                            .font(.system(.caption, design: .monospaced))
+                    }
+                    TextField(store.state?.update?.default_source_url ?? "https://.../release.json", text: $store.updateSourceInput)
+                        .font(.system(.caption, design: .monospaced))
+                    HStack {
+                        Button("Сохранить источник") {
+                            store.saveUpdateSourceURL(store.updateSourceInput)
+                        }
+                        .disabled(store.updateSourceInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if store.state?.update?.is_custom_source == true {
+                            Button("По умолчанию") {
+                                store.saveUpdateSourceURL("")
+                            }
+                        }
+                        Spacer()
+                        Button("Проверить обновления") {
+                            store.checkForUpdatesNow()
+                        }
+                    }
+                }
+                .onAppear {
+                    if store.updateSourceInput.isEmpty {
+                        store.updateSourceInput = store.state?.update?.source_url ?? ""
                     }
                 }
             }

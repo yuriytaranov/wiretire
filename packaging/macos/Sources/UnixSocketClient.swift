@@ -233,8 +233,31 @@ struct RouteCheckReportDTO: Codable, Equatable {
     let awg_detail: String?
 }
 
+struct UpdateStatusDTO: Codable, Equatable {
+    let supported: Bool
+    let current_version: String
+    let default_source_url: String
+    let source_url: String
+    let is_custom_source: Bool
+    let available: Bool
+    let postponed: Bool
+    let show_banner: Bool
+    let latest_version: String?
+    let filename: String?
+    let download_url: String?
+    let release_page_url: String?
+    let sha256: String?
+    let size_bytes: Int64?
+    let notes: String?
+    let published_at: String?
+    let last_checked_at: String?
+    let last_error: String?
+}
+
 struct DesktopStateDTO: Codable, Equatable {
     let os: String
+    let version: String?
+    let update: UpdateStatusDTO?
     let service_mode: String
     let ipc_endpoint: String
     let pid: Int

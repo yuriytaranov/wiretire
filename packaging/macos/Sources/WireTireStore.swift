@@ -111,6 +111,8 @@ final class WireTireStore: ObservableObject {
     @Published var inviteTargetUser: String = ""
     @Published var inviteTTLSec: Int = 900
     @Published var controlEndpointInput: String = ""
+    @Published var updateSourceInput: String = ""
+    @Published var isCheckingUpdate: Bool = false
     @Published var routePendingDeletion: DesktopRouteDTO?
 
     let ipc: UnixSocketClient
@@ -1043,5 +1045,81 @@ final class WireTireStore: ObservableObject {
                 showBanner(error.localizedDescription, isError: true)
             }
         }
+    }
+
+    // MARK: - App Updates (GitHub Pages release.json)
+
+    func checkForUpdatesNow() {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        Task {
+            defer { isCheckingUpdate = false }
+            do {
+                let st = try await ipc.requestDecodable(
+                    UpdateStatusDTO.self,
+                    method: "POST",
+                    path: "/v1/desktop/update/check",
+                    body: [:]
+                )
+                await refresh(force: false)
+                if st.available, let ver = st.latest_version {
+                    showBanner("Доступна новая версия v\(ver)")
+                } else {
+                    showBanner("Установлена актуальная версия (\(st.current_version))")
+                }
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func setUpdatePostponed(_ postponed: Bool) {
+        Task {
+            do {
+                _ = try await ipc.requestData(
+                    method: "POST",
+                    path: "/v1/desktop/update/postpone",
+                    body: ["postponed": postponed]
+                )
+                await refresh(force: false)
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func saveUpdateSourceURL(_ rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                let st = try await ipc.requestDecodable(
+                    UpdateStatusDTO.self,
+                    method: "POST",
+                    path: "/v1/desktop/update/config",
+                    body: ["source_url": trimmed]
+                )
+                updateSourceInput = st.source_url
+                showBanner(trimmed.isEmpty ? "Восстановлен стандартный источник обновлений" : "Источник обновлений сохранён")
+                await refresh(force: false)
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func openUpdateDownloadInBrowser() {
+        guard let raw = state?.update?.download_url ?? state?.update?.release_page_url,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else {
+            showBanner("Некорректная ссылка на скачивание обновления", isError: true)
+            return
+        }
+        let isLoopbackHTTP = scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1")
+        guard scheme == "https" || isLoopbackHTTP else {
+            showBanner("Ссылка на обновление должна использовать HTTPS", isError: true)
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 }

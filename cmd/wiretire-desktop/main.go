@@ -13,12 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/clientipc"
 	"wiretire/internal/desktopsvc"
 	"wiretire/internal/desktopui"
 )
 
-const desktopVersion = "0.1.0"
+var desktopVersion = buildinfo.Version
 
 func main() {
 	fs := flag.NewFlagSet("wiretire-desktop", flag.ExitOnError)

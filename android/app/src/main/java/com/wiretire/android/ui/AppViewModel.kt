@@ -19,6 +19,9 @@ import com.wiretire.android.policy.ImportedAppPolicy
 import com.wiretire.android.policy.InstalledAppEntry
 import com.wiretire.android.policy.PolicyEvaluation
 import com.wiretire.android.security.KeystoreVault
+import com.wiretire.android.update.ReleaseManifestParser
+import com.wiretire.android.update.ReleaseUpdateStore
+import com.wiretire.android.update.UpdateStatusState
 import com.wiretire.android.vpn.VpnRuntimeState
 import com.wiretire.android.vpn.WireTireVpnService
 import kotlinx.coroutines.CoroutineScope
@@ -72,7 +75,8 @@ data class UiState(
     val generatedInviteTargetDevice: String? = null,
     val stagedCaBackupContent: String = "",
     val vpnPermissionRefused: Boolean = false,
-    val keystoreBacked: Boolean = false
+    val keystoreBacked: Boolean = false,
+    val update: UpdateStatusState = UpdateStatusState()
 ) {
     val isRevoked: Boolean
         get() = core.controlState == "revoked"
@@ -304,6 +308,7 @@ object CoreSnapshotMerger {
 class WireTireController(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val policyStore = AppPolicyStore(appContext)
+    private val updateStore = ReleaseUpdateStore(appContext)
     private val cfgDirFile: File = KeystoreVault.runtimeConfigDir(appContext)
     private val cfgDir: String = cfgDirFile.absolutePath
 
@@ -320,7 +325,8 @@ class WireTireController(private val appContext: Context) {
                 lastRouteRevision = policyStore.loadLastRoute().second,
                 defaultRouteId = policyStore.loadDefaultRouteId(),
                 autoReconnectOnBoot = policyStore.loadAutoReconnectOnBoot(),
-                keystoreBacked = KeystoreVault.isVaultBacked(appContext)
+                keystoreBacked = KeystoreVault.isVaultBacked(appContext),
+                update = updateStore.loadStatus()
             )
         }
     )
@@ -333,6 +339,7 @@ class WireTireController(private val appContext: Context) {
             }
         }
         refreshAll()
+        maybeAutoCheckUpdates()
     }
 
     fun selectTab(tab: AppTab) {
@@ -444,8 +451,10 @@ class WireTireController(private val appContext: Context) {
                     lastRouteId = last.first,
                     lastRouteRevision = last.second,
                     defaultRouteId = defRouteId,
-                    keystoreBacked = KeystoreVault.isVaultBacked(appContext)
+                    keystoreBacked = KeystoreVault.isVaultBacked(appContext),
+                    update = updateStore.loadStatus(checking = _ui.value.update.checking)
                 )
+                maybeAutoCheckUpdates()
                 // If access revocation was confirmed while VPN is active, initiate clean stop immediately.
                 if (s.controlState == "revoked" && (_ui.value.vpn.active || _ui.value.vpn.connecting)) {
                     WireTireVpnService.disconnect(appContext)
@@ -1213,6 +1222,76 @@ class WireTireController(private val appContext: Context) {
                 toastMessage = "Профиль сброшен"
             )
             refreshAll()
+        }
+    }
+
+    private fun maybeAutoCheckUpdates() {
+        if (_ui.value.update.checking || !updateStore.shouldAutoCheck()) return
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_ui.value.update.checking) return
+        scope.launch {
+            _ui.value = _ui.value.copy(update = updateStore.loadStatus(checking = true))
+            val res = withContext(Dispatchers.IO) {
+                runCatching { updateStore.checkOverNetwork(clearPostpone = manual) }
+            }
+            res.onSuccess { st ->
+                val toast = if (manual) {
+                    if (st.available) "Доступно обновление v${st.latestVersion}"
+                    else "Установлена актуальная версия (${st.currentVersion})"
+                } else _ui.value.toastMessage
+                _ui.value = _ui.value.copy(update = st, toastMessage = toast)
+            }.onFailure { err ->
+                val st = updateStore.loadStatus(checking = false, lastError = err.message.orEmpty())
+                _ui.value = _ui.value.copy(
+                    update = st,
+                    bannerError = if (manual) "Проверка обновлений: ${err.message}" else _ui.value.bannerError
+                )
+            }
+        }
+    }
+
+    fun setUpdatePostponed(postponed: Boolean) {
+        val next = updateStore.setPostponed(postponed)
+        _ui.value = _ui.value.copy(update = next)
+    }
+
+    fun setUpdateSourceUrl(rawUrl: String) {
+        runCatching { updateStore.setSourceUrl(rawUrl) }
+            .onSuccess { st ->
+                _ui.value = _ui.value.copy(
+                    update = st,
+                    toastMessage = if (rawUrl.trim().isEmpty()) {
+                        "Восстановлен стандартный источник обновлений"
+                    } else {
+                        "Источник обновлений сохранён"
+                    }
+                )
+                checkForUpdates(manual = true)
+            }
+            .onFailure { err ->
+                _ui.value = _ui.value.copy(bannerError = err.message ?: "Некорректный URL источника обновлений")
+            }
+    }
+
+    fun openUpdateDownloadInBrowser() {
+        val raw = _ui.value.update.downloadUrl.ifBlank { _ui.value.update.releasePageUrl }
+        val validUrl = runCatching {
+            ReleaseManifestParser.validateHttpsOrLoopbackUrl(raw, allowLoopbackHttp = true).first
+        }.getOrElse { err ->
+            _ui.value = _ui.value.copy(bannerError = err.message ?: "Некорректная ссылка на обновление")
+            return
+        }
+        runCatching {
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(validUrl)
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+        }.onFailure { err ->
+            _ui.value = _ui.value.copy(bannerError = "Не удалось открыть браузер: ${err.message}")
         }
     }
 }

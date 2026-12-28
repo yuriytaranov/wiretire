@@ -5,7 +5,9 @@ set -euo pipefail
 # Automatically fetches and verifies official WHQL-signed Wintun 0.14.1 (amd64) by SHA-256 if not yet staged.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${WIRETIRE_VERSION:-0.1.0}"
+VERSION="${WIRETIRE_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
+BASE_VER="${VERSION%%-*}"
+WIN4_VERSION="${BASE_VER}.0"
 BIN_DIR="${ROOT_DIR}/bin/windows-amd64"
 OUT_DIR="${ROOT_DIR}/dist/windows"
 WINTUN_URL="https://www.wintun.net/builds/wintun-0.14.1.zip"
@@ -29,12 +31,20 @@ fi
 
 # Compile 100% native C++17 Win32 + Direct2D/DirectWrite + DWM Windows client (zero browser/WebView/external DLLs)
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 && command -v x86_64-w64-mingw32-windres >/dev/null 2>&1; then
-  echo "[windows-msi] Compiling 100% native C++17 Direct2D/Win32 wiretire-desktop.exe..."
+  echo "[windows-msi] Compiling 100% native C++17 Direct2D/Win32 wiretire-desktop.exe (v${VERSION})..."
   TMP_RES="$(mktemp -d)"
+  sed "s/version=\"[0-9.]*\" processorArchitecture=\"amd64\"/version=\"${WIN4_VERSION}\" processorArchitecture=\"amd64\"/" \
+    "${ROOT_DIR}/packaging/windows/native/wiretire.manifest" > "${TMP_RES}/wiretire.manifest"
+  cat > "${TMP_RES}/wiretire.rc" <<RCEOF
+#include <windows.h>
+1 ICON "${ROOT_DIR}/packaging/windows/wiretire.ico"
+1 RT_MANIFEST "${TMP_RES}/wiretire.manifest"
+RCEOF
   (
     cd "${ROOT_DIR}/packaging/windows/native"
-    x86_64-w64-mingw32-windres wiretire.rc -O coff -o "${TMP_RES}/wiretire_res.o"
+    x86_64-w64-mingw32-windres "${TMP_RES}/wiretire.rc" -O coff -o "${TMP_RES}/wiretire_res.o"
     x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -municode -mwindows \
+      -DWIRETIRE_APP_VERSION="\"${VERSION}\"" \
       -static -static-libgcc -static-libstdc++ \
       win_main.cpp "${TMP_RES}/wiretire_res.o" \
       -ld2d1 -ldwrite -ldwmapi -lcomctl32 -lshell32 -lole32 -lbcrypt -lgdi32 -luser32 -ladvapi32 \
@@ -62,7 +72,7 @@ if ! command -v wixl >/dev/null 2>&1; then
 fi
 
 mkdir -p "${OUT_DIR}"
-MSI_OUT="${OUT_DIR}/wiretire-client-${VERSION}-amd64.msi"
+MSI_OUT="${OUT_DIR}/wiretire-windows-${VERSION}-amd64.msi"
 rm -f "${MSI_OUT}"
 
 wixl -v \

@@ -1,4 +1,9 @@
-.PHONY: help build install uninstall build-linux-arm64 build-linux-amd64 build-linux-deb build-windows-amd64 build-windows-msi build-macos-pkg build-macos-dmg build-android-bridge build-android-apk build-darwin-arm64 test test-unit check-secrets lab-up lab-m00 lab-m01 lab-m01-perf lab-m03 lab-m04 lab-m05 lab-m05-recheck lab-vps-bench lab-vps512-bench lab-m06 lab-m07 lab-m08 lab-m09-demo lab-m09 lab-m10 verify-m03 lab-clean proto
+.PHONY: help build install uninstall build-linux-arm64 build-linux-amd64 build-linux-deb build-windows-amd64 build-windows-msi build-macos-pkg build-macos-dmg build-android-bridge android-release-keygen build-android-apk build-android-apk-debug release-manifest build-release build-darwin-arm64 test test-unit check-secrets lab-up lab-m00 lab-m01 lab-m01-perf lab-m03 lab-m04 lab-m05 lab-m05-recheck lab-vps-bench lab-vps512-bench lab-m06 lab-m07 lab-m08 lab-m09-demo lab-m09 lab-m10 verify-m03 lab-clean proto
+
+WIRETIRE_VERSION ?= $(shell tr -d '[:space:]' < VERSION)
+WIRETIRE_UPDATE_URL ?= https://yuriytaranov.github.io/wiretire/release.json
+GO_LDFLAGS := -X wiretire/internal/buildinfo.Version=$(WIRETIRE_VERSION) -X wiretire/internal/buildinfo.DefaultUpdateURL=$(WIRETIRE_UPDATE_URL)
+ANDROID_SIGNING_ENV ?= $(HOME)/.config/wiretire-release/android-signing.env
 
 LIMA_VM ?= wiretire-lab
 BIN_DIR ?= bin
@@ -6,20 +11,24 @@ PREFIX ?= /usr/local
 DESTDIR ?=
 
 help:
-	@echo "WireTire targets:"
-	@echo "  make test-unit          Run unprivileged Go unit tests with -race"
-	@echo "  make build              Build host binaries (client, GUI, wiretirectl, server) into ./$(BIN_DIR)"
-	@echo "  make install            Install WireTire client/GUI/CLI from source into $(DESTDIR)$(PREFIX)"
-	@echo "  make uninstall          Remove files installed by make install from $(DESTDIR)$(PREFIX)"
-	@echo "  make build-macos-pkg    Build native macOS .pkg installer (system LaunchDaemon + WireTire.app) into ./dist/macos"
-	@echo "  make build-macos-dmg    Build macOS WireTire.app and .dmg image into ./dist/macos"
-	@echo "  make build-windows-msi  Cross-build Windows binaries and .msi installer into ./dist/windows"
-	@echo "  make build-linux-deb    Build Debian/Ubuntu .deb packages (amd64 & arm64) into ./dist/linux"
-	@echo "  make build-linux-arm64  Cross-compile Linux arm64 binaries"
-	@echo "  make build-linux-amd64  Cross-compile Linux amd64 binaries"
-	@echo "  make build-darwin-arm64 Cross-compile macOS arm64 binaries"
-	@echo "  make build-windows-amd64 Cross-compile Windows amd64 binaries"
-	@echo "  make check-secrets      Verify no private keys or secret material in repo/reports"
+	@echo "WireTire v$(WIRETIRE_VERSION) targets:"
+	@echo "  make test-unit              Run unprivileged Go unit tests with -race"
+	@echo "  make build                  Build host binaries (client, GUI, wiretirectl, server) into ./$(BIN_DIR)"
+	@echo "  make install                Install WireTire client/GUI/CLI from source into $(DESTDIR)$(PREFIX)"
+	@echo "  make uninstall              Remove files installed by make install from $(DESTDIR)$(PREFIX)"
+	@echo "  make build-macos-pkg        Build signed/packaged macOS installer into ./dist/macos/wiretire-macos-$(WIRETIRE_VERSION)-<arch>.pkg"
+	@echo "  make build-macos-dmg        Build macOS disk image into ./dist/macos/wiretire-macos-$(WIRETIRE_VERSION)-<arch>.dmg"
+	@echo "  make build-windows-msi      Cross-build Windows installer into ./dist/windows/wiretire-windows-$(WIRETIRE_VERSION)-amd64.msi"
+	@echo "  make build-linux-deb        Build Debian/Ubuntu .deb packages (amd64 & arm64) into ./dist/linux"
+	@echo "  make android-release-keygen Generate 60-year Android release signing keystore outside repo (~/.config/wiretire-release/)"
+	@echo "  make build-android-apk      Build release-signed Android APK into ./dist/android/wiretire-android-$(WIRETIRE_VERSION).apk"
+	@echo "  make release-manifest       Generate ./dist/SHA256SUMS.txt and ./docs/release.json for GitHub Pages"
+	@echo "  make build-release          Build all release distributions (macOS, Windows, Linux, Android) + release.json"
+	@echo "  make build-linux-arm64      Cross-compile Linux arm64 binaries"
+	@echo "  make build-linux-amd64      Cross-compile Linux amd64 binaries"
+	@echo "  make build-darwin-arm64     Cross-compile macOS arm64 binaries"
+	@echo "  make build-windows-amd64    Cross-compile Windows amd64 binaries"
+	@echo "  make check-secrets          Verify no private keys or personal host paths in repo"
 	@echo "  make lab-up             Ensure isolated Lima VM ($(LIMA_VM)) is running"
 	@echo "  make lab-m00            Run M00 netns isolation + real AWG TUN verification in Lima"
 	@echo "  make lab-m01            Run M01 T01-T03 + benchmark verification in Lima"
@@ -40,12 +49,12 @@ help:
 
 build:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/wiretire-server ./cmd/wiretire-server
-	go build -o $(BIN_DIR)/wiretire ./cmd/wiretire
-	go build -o $(BIN_DIR)/wiretirectl ./cmd/wiretirectl
-	go build -o $(BIN_DIR)/wiretire-desktop ./cmd/wiretire-desktop
-	go build -o $(BIN_DIR)/wiretire-syshelper ./cmd/wiretire-syshelper
-	go build -o $(BIN_DIR)/wiretire-lab-tool ./cmd/wiretire-lab-tool
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretire-server ./cmd/wiretire-server
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretire ./cmd/wiretire
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretirectl ./cmd/wiretirectl
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretire-desktop ./cmd/wiretire-desktop
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretire-syshelper ./cmd/wiretire-syshelper
+	go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/wiretire-lab-tool ./cmd/wiretire-lab-tool
 	@if [ "$$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then \
 		swiftc -O -parse-as-library packaging/macos/Sources/*.swift -o $(BIN_DIR)/WireTireMacHost; \
 	fi
@@ -112,64 +121,85 @@ uninstall:
 
 build-linux-arm64:
 	mkdir -p $(BIN_DIR)/linux-arm64
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-server ./cmd/wiretire-server
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire ./cmd/wiretire
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretirectl ./cmd/wiretirectl
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-desktop ./cmd/wiretire-desktop
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o $(BIN_DIR)/linux-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretire-server ./cmd/wiretire-server
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretire-desktop ./cmd/wiretire-desktop
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
 
 build-linux-amd64:
 	mkdir -p $(BIN_DIR)/linux-amd64
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-server ./cmd/wiretire-server
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire ./cmd/wiretire
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretirectl ./cmd/wiretirectl
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-desktop ./cmd/wiretire-desktop
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-syshelper ./cmd/wiretire-syshelper
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(BIN_DIR)/linux-amd64/wiretire-lab-tool ./cmd/wiretire-lab-tool
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretire-server ./cmd/wiretire-server
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretire-desktop ./cmd/wiretire-desktop
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretire-syshelper ./cmd/wiretire-syshelper
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/linux-amd64/wiretire-lab-tool ./cmd/wiretire-lab-tool
 
 build-windows-amd64:
 	mkdir -p $(BIN_DIR)/windows-amd64
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o $(BIN_DIR)/windows-amd64/wiretire.exe ./cmd/wiretire
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o $(BIN_DIR)/windows-amd64/wiretirectl.exe ./cmd/wiretirectl
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o $(BIN_DIR)/windows-amd64/wiretire-desktop.exe ./cmd/wiretire-desktop
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/windows-amd64/wiretire.exe ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/windows-amd64/wiretirectl.exe ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui $(GO_LDFLAGS)" -o $(BIN_DIR)/windows-amd64/wiretire-desktop.exe ./cmd/wiretire-desktop
 	go run ./packaging/icons/gen.go --windows-ico $(BIN_DIR)/windows-amd64/wiretire.ico --windows-msi-bitmaps $(BIN_DIR)/windows-amd64
 
 build-macos-pkg:
 	chmod +x packaging/macos/build-pkg.sh
-	bash packaging/macos/build-pkg.sh
+	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" WIRETIRE_UPDATE_URL="$(WIRETIRE_UPDATE_URL)" bash packaging/macos/build-pkg.sh
 
 build-macos-dmg:
 	chmod +x packaging/macos/build-dmg.sh
-	bash packaging/macos/build-dmg.sh
+	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" WIRETIRE_UPDATE_URL="$(WIRETIRE_UPDATE_URL)" bash packaging/macos/build-dmg.sh
 
 build-windows-msi: build-windows-amd64 lab-up
 	chmod +x packaging/windows/build-msi.sh
-	limactl shell $(LIMA_VM) -- bash -lc 'if ! command -v wixl >/dev/null 2>&1 || ! command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y --no-install-recommends wixl msitools g++-mingw-w64-x86-64-posix; fi && bash "$(CURDIR)/packaging/windows/build-msi.sh"'
+	limactl shell $(LIMA_VM) -- bash -lc 'if ! command -v wixl >/dev/null 2>&1 || ! command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y --no-install-recommends wixl msitools g++-mingw-w64-x86-64-posix; fi && WIRETIRE_VERSION="$(WIRETIRE_VERSION)" bash "$(CURDIR)/packaging/windows/build-msi.sh"'
 
 build-linux-deb: build-linux-amd64 build-linux-arm64 lab-up
 	chmod +x packaging/linux/build-deb.sh
-	limactl shell $(LIMA_VM) -- bash "$(CURDIR)/packaging/linux/build-deb.sh"
+	limactl shell $(LIMA_VM) -- env WIRETIRE_VERSION="$(WIRETIRE_VERSION)" bash "$(CURDIR)/packaging/linux/build-deb.sh"
 
 build-android-bridge:
 	chmod +x packaging/android/build-bridge.sh
-	bash packaging/android/build-bridge.sh
+	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" WIRETIRE_UPDATE_URL="$(WIRETIRE_UPDATE_URL)" bash packaging/android/build-bridge.sh
+
+android-release-keygen:
+	chmod +x packaging/android/gen-release-keystore.sh
+	bash packaging/android/gen-release-keystore.sh
 
 build-android-apk: build-android-bridge
 	@export JAVA_HOME="$${JAVA_HOME:-$$( [ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ] && echo /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home || echo "" )}"; \
 	export ANDROID_SDK_ROOT="$${ANDROID_SDK_ROOT:-$$( [ -d /opt/homebrew/share/android-commandlinetools ] && echo /opt/homebrew/share/android-commandlinetools || echo "$$HOME/Library/Android/sdk" )}"; \
-	cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+	if [ -z "$${WIRETIRE_ANDROID_KEYSTORE:-}" ] && [ -f "$(ANDROID_SIGNING_ENV)" ]; then \
+		. "$(ANDROID_SIGNING_ENV)"; \
+	fi; \
+	export WIRETIRE_VERSION="$(WIRETIRE_VERSION)" WIRETIRE_UPDATE_URL="$(WIRETIRE_UPDATE_URL)"; \
+	cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
 	mkdir -p dist/android
-	cp android/app/build/outputs/apk/debug/app-debug.apk dist/android/wiretire-android-0.1.0-debug.apk
+	cp android/app/build/outputs/apk/release/app-release.apk "dist/android/wiretire-android-$(WIRETIRE_VERSION).apk"
+	(cd dist/android && shasum -a 256 "wiretire-android-$(WIRETIRE_VERSION).apk" > SHA256SUMS)
+	ls -lh "dist/android/wiretire-android-$(WIRETIRE_VERSION).apk"
+
+build-android-apk-debug: build-android-bridge
+	@export JAVA_HOME="$${JAVA_HOME:-$$( [ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ] && echo /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home || echo "" )}"; \
+	export ANDROID_SDK_ROOT="$${ANDROID_SDK_ROOT:-$$( [ -d /opt/homebrew/share/android-commandlinetools ] && echo /opt/homebrew/share/android-commandlinetools || echo "$$HOME/Library/Android/sdk" )}"; \
+	export WIRETIRE_VERSION="$(WIRETIRE_VERSION)" WIRETIRE_UPDATE_URL="$(WIRETIRE_UPDATE_URL)"; \
+	cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+release-manifest:
+	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" go run ./packaging/release/gen_manifest.go
+
+build-release: build-macos-pkg build-macos-dmg build-windows-msi build-linux-deb build-android-apk release-manifest
 
 build-darwin-arm64:
 	mkdir -p $(BIN_DIR)/darwin-arm64
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-server ./cmd/wiretire-server
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire ./cmd/wiretire
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretirectl ./cmd/wiretirectl
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-desktop ./cmd/wiretire-desktop
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/darwin-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretire-server ./cmd/wiretire-server
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretire ./cmd/wiretire
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretirectl ./cmd/wiretirectl
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretire-desktop ./cmd/wiretire-desktop
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretire-syshelper ./cmd/wiretire-syshelper
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/darwin-arm64/wiretire-lab-tool ./cmd/wiretire-lab-tool
 
 test-unit:
 	go test -race -count=1 ./...

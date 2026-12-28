@@ -5,6 +5,8 @@ set -euo pipefail
 # for Android arm64-v8a and x86_64 with strict 16 KiB ELF page-size alignment.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+VERSION="${WIRETIRE_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
+UPDATE_URL="${WIRETIRE_UPDATE_URL:-https://yuriytaranov.github.io/wiretire/release.json}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 if [[ -z "${ANDROID_SDK_ROOT}" && -f "${ROOT_DIR}/android/local.properties" ]]; then
   ANDROID_SDK_ROOT="$(awk -F= '/^sdk\.dir=/{print $2}' "${ROOT_DIR}/android/local.properties" | tr -d '\r')"
@@ -49,7 +51,7 @@ build_abi() {
     CC="${cc}" \
     CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,-soname,libwiretire_go.so" \
     go build -trimpath -buildmode=c-shared \
-      -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+      -ldflags="-s -w -X wiretire/internal/buildinfo.Version=${VERSION} -X wiretire/internal/buildinfo.DefaultUpdateURL=${UPDATE_URL} -extldflags=-Wl,-z,max-page-size=16384" \
       -o "${out_dir}/libwiretire_go.so" \
       ./cmd/wiretire-android-bridge
   )

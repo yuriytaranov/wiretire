@@ -39,6 +39,10 @@
 #define DWMWA_CAPTION_COLOR 35
 #endif
 
+#ifndef WIRETIRE_APP_VERSION
+#define WIRETIRE_APP_VERSION "1.0.0"
+#endif
+
 namespace wt {
 
 constexpr UINT WM_WT_TRAY       = WM_APP + 10;
@@ -48,6 +52,7 @@ constexpr UINT WM_WT_BANNER     = WM_APP + 13;
 
 constexpr int CMD_TRAY_SETTINGS       = 1001;
 constexpr int CMD_TRAY_TOGGLE_PRIMARY = 1002;
+constexpr int CMD_TRAY_UPDATE_OPEN    = 1003;
 constexpr int CMD_TRAY_QUIT           = 1099;
 constexpr int CMD_TRAY_ROUTE_BASE     = 2000; // + idx*10 + (1=system, 2=socks5, 3=disconnect)
 
@@ -747,6 +752,13 @@ private:
             AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         }
 
+        const JVal& upd = st.at("update");
+        if (upd.boolean("show_banner") && !upd.str("latest_version").empty()) {
+            std::wstring updLbl = L"Доступно обновление v" + upd.wstr("latest_version") + L"…";
+            AppendMenuW(hMenu, MF_STRING, CMD_TRAY_UPDATE_OPEN, updLbl.c_str());
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        }
+
         AppendMenuW(hMenu, MF_STRING, CMD_TRAY_SETTINGS, L"Настройки…");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, CMD_TRAY_QUIT, L"Выход");
@@ -759,7 +771,7 @@ private:
     }
 
     void HandleTrayCommand(int cmd) {
-        if (cmd == CMD_TRAY_SETTINGS) {
+        if (cmd == CMD_TRAY_SETTINGS || cmd == CMD_TRAY_UPDATE_OPEN) {
             OpenMainWindow("routes");
             return;
         }
@@ -957,7 +969,9 @@ private:
             contentHeight_ = sz.height;
         } else if (!st.boolean("enrolled")) {
             y = RenderEnrollment(st, pad, y, w);
-            contentHeight_ = (y + scrollY_) + 28.0f;
+            float extraBottom = st.at("update").boolean("show_banner") ? 88.0f : 0.0f;
+            contentHeight_ = (y + scrollY_) + 28.0f + extraBottom;
+            RenderUpdateBottomOverlay(st, sz);
         } else {
             bool isOwner = st.boolean("is_owner") && st.str("control_state") != "revoked";
             bool canEdit = (st.boolean("can_edit_routes") || isOwner) && st.str("control_state") != "revoked";
@@ -982,7 +996,9 @@ private:
                 case ScreenKind::OwnerGrants:    y = RenderOwnerGrants(st, pad, y, w); break;
                 case ScreenKind::OwnerDiagnostics: y = RenderOwnerDiag(st, pad, y, w); break;
             }
-            contentHeight_ = (y + scrollY_) + 32.0f;
+            float extraBottom = st.at("update").boolean("show_banner") ? 88.0f : 0.0f;
+            contentHeight_ = (y + scrollY_) + 32.0f + extraBottom;
+            RenderUpdateBottomOverlay(st, sz);
         }
 
         if (rt_->EndDraw() == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
@@ -2061,11 +2077,134 @@ private:
             }
         });
 
+        // Updates section (version, configurable release.json source, manual check & download)
+        const JVal& upd = st.at("update");
+        std::wstring appVer = st.wstr("version");
+        if (appVer.empty()) appVer = upd.wstr("current_version", Utf8ToWide(WIRETIRE_APP_VERSION));
+        std::vector<std::pair<std::wstring, std::wstring>> updRows = {
+            {L"Версия приложения", L"v" + appVer}
+        };
+        if (upd.boolean("available") && !upd.str("latest_version").empty()) {
+            updRows.push_back({L"Доступно обновление", L"v" + upd.wstr("latest_version")});
+            std::string sha = upd.str("sha256");
+            if (sha.size() >= 16) {
+                updRows.push_back({L"SHA-256 пакета", Utf8ToWide(sha.substr(0, 16) + "…")});
+            }
+        }
+        kvCard(updRows);
+
+        if (upd.boolean("available") && !upd.str("download_url").empty()) {
+            std::string dlUrl = upd.str("download_url");
+            y = DrawPillButton(x, y, w, 42.0f, L"Скачать обновление v" + upd.wstr("latest_version"), [this, dlUrl]() {
+                OpenSafeUpdateUrl(dlUrl);
+            }, 0);
+            y += 10.0f;
+        }
+
+        std::wstring curSrc = upd.wstr("source_url", L"https://.../release.json");
+        std::wstring srcRowTitle = std::wstring(L"Источник обновлений: ") + (upd.boolean("is_custom_source") ? L"Свой URL" : L"Стандартный") + L"  ✎";
+        y = DrawActionRow(x, y, w, srcRowTitle, false, [this, curSrc]() {
+            std::wstring val = curSrc;
+            if (PromptTextDialog(hwnd_, L"Источник обновлений (release.json)", L"HTTPS-адрес файла release.json (оставьте пустым для сброса):", val)) {
+                std::string body = "{\"source_url\":\"" + JsonEscape(WideToUtf8(val)) + "\"}";
+                AsyncIpc([this, body]() {
+                    auto r = ipc_.Request("POST", "/v1/desktop/update/config", body);
+                    if (r.ok) ShowBannerAsync(L"Источник обновлений сохранён", false);
+                    return r;
+                });
+            }
+        });
+
+        y = DrawActionRow(x, y, w, L"Проверить обновления сейчас", false, [this]() {
+            AsyncIpc([this]() {
+                auto r = ipc_.Request("POST", "/v1/desktop/update/check", "{}");
+                if (r.ok) {
+                    if (r.json.boolean("available")) {
+                        ShowBannerAsync(L"Доступна новая версия v" + r.json.wstr("latest_version"), false);
+                    } else {
+                        ShowBannerAsync(L"Установлена актуальная версия", false);
+                    }
+                }
+                return r;
+            });
+        });
+
         y += 10.0f;
         y = DrawPillButton(x, y, w, 44.0f, L"Сменить сеть / Сбросить профиль", [this]() {
             PromptAndResetProfile();
         }, 2);
         return y;
+    }
+
+    static bool IsSafeUpdateBrowserUrl(const std::string& raw) {
+        if (raw.rfind("https://", 0) == 0 && raw.size() > 8) return true;
+        if (raw.rfind("http://127.0.0.1:", 0) == 0 || raw.rfind("http://localhost:", 0) == 0) return true;
+        return false;
+    }
+
+    void OpenSafeUpdateUrl(const std::string& url) {
+        if (!IsSafeUpdateBrowserUrl(url)) {
+            ShowBanner(L"Ссылка на обновление должна использовать HTTPS", true);
+            return;
+        }
+        std::wstring wurl = Utf8ToWide(url);
+        ShellExecuteW(hwnd_, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    void RenderUpdateBottomOverlay(const JVal& st, D2D1_SIZE_F sz) {
+        const JVal& upd = st.at("update");
+        if (!upd.boolean("show_banner") || upd.str("latest_version").empty()) return;
+
+        float m = 12.0f;
+        float barH = 68.0f;
+        D2D1_RECT_F card = D2D1::RectF(m, sz.height - barH - m, sz.width - m, sz.height - m);
+
+        // Absorb clicks on the floating card background so scroll items underneath aren't triggered.
+        AddHit(card, []() {});
+
+        FillRound(card, 16.0f, HexColor(0x142230));
+        StrokeRound(card, 16.0f, HexColor(0x60E1B8, 0.45f), 1.2f);
+
+        std::wstring title = L"Доступно обновление v" + upd.wstr("latest_version");
+        std::string fn = upd.str("filename");
+        std::string sha = upd.str("sha256");
+        std::wstring sub = Utf8ToWide(fn);
+        if (sha.size() >= 10) {
+            if (!sub.empty()) sub += L" · ";
+            sub += L"sha256: " + Utf8ToWide(sha.substr(0, 10)) + L"…";
+        }
+
+        float rightBtnsW = 198.0f;
+        DrawTxt(title, fmtBodyBold_,
+                D2D1::RectF(card.left + 14.0f, card.top + 10.0f, card.right - rightBtnsW - 8.0f, card.top + 34.0f),
+                HexColor(0xF3F6FA));
+        DrawTxt(sub, fmtSmall_,
+                D2D1::RectF(card.left + 14.0f, card.top + 34.0f, card.right - rightBtnsW - 8.0f, card.bottom - 8.0f),
+                HexColor(0xA2AFC2));
+
+        // Checkbox "☐ Отложить"
+        D2D1_RECT_F postRect = D2D1::RectF(card.right - 196.0f, card.top + 17.0f, card.right - 104.0f, card.bottom - 17.0f);
+        if (IsHovered(postRect)) FillRound(postRect, 8.0f, HexColor(0x1F3144));
+        D2D1_RECT_F cbBox = D2D1::RectF(postRect.left + 6.0f, card.top + 26.0f, postRect.left + 21.0f, card.top + 41.0f);
+        StrokeRound(cbBox, 4.0f, HexColor(0xA2AFC2), 1.4f);
+        DrawTxt(L"Отложить", fmtSmall_,
+                D2D1::RectF(cbBox.right + 6.0f, postRect.top, postRect.right, postRect.bottom),
+                HexColor(0xCBD6E4));
+        AddHit(postRect, [this]() {
+            AsyncIpc([this]() {
+                return ipc_.Request("POST", "/v1/desktop/update/postpone", "{\"postponed\":true}");
+            });
+        });
+
+        // Primary button "Скачать"
+        std::string dlUrl = upd.str("download_url");
+        if (dlUrl.empty()) dlUrl = upd.str("release_page_url");
+        D2D1_RECT_F dlBtn = D2D1::RectF(card.right - 98.0f, card.top + 16.0f, card.right - 12.0f, card.bottom - 16.0f);
+        FillRound(dlBtn, 11.0f, IsHovered(dlBtn) ? HexColor(0x74ECC6) : HexColor(0x60E1B8));
+        DrawTxt(L"Скачать", fmtBodyBold_, dlBtn, HexColor(0x08131A), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHit(dlBtn, [this, dlUrl]() {
+            OpenSafeUpdateUrl(dlUrl);
+        });
     }
 
     void PromptAndResetProfile() {

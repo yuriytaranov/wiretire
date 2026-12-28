@@ -91,6 +91,10 @@ data class WireTireUiActions(
     val onRevokeDevice: (deviceId: String) -> Unit = {},
     val onDeleteDevice: (deviceId: String) -> Unit = {},
     val onResetProfile: () -> Unit = {},
+    val onCheckUpdates: () -> Unit = {},
+    val onPostponeUpdate: (Boolean) -> Unit = {},
+    val onSetUpdateSourceUrl: (String) -> Unit = {},
+    val onOpenUpdateDownload: () -> Unit = {},
     val onClearBanners: () -> Unit = {},
     val onClearToast: () -> Unit = {},
     val onShowToast: (String) -> Unit = {}
@@ -155,6 +159,10 @@ fun WireTireApp(
             onRevokeDevice = controller::revokeDevice,
             onDeleteDevice = controller::deleteDevice,
             onResetProfile = controller::resetNetworkProfile,
+            onCheckUpdates = { controller.checkForUpdates(manual = true) },
+            onPostponeUpdate = controller::setUpdatePostponed,
+            onSetUpdateSourceUrl = controller::setUpdateSourceUrl,
+            onOpenUpdateDownload = controller::openUpdateDownloadInBrowser,
             onClearBanners = controller::clearBanners,
             onClearToast = controller::clearToast,
             onShowToast = controller::showToast
@@ -207,14 +215,33 @@ fun WireTireContent(
                     )
                 }
 
+                // Floating bottom update banner ("Доступно обновление" + галка "Отложить" + кнопка "Скачать")
+                val hasBottomNav = state.core.enrolled && !state.ownerScreenOpen && !state.isRevoked
+                if (state.update.showBanner && state.update.latestVersion.isNotBlank()) {
+                    UpdateAvailableBottomBar(
+                        update = state.update,
+                        onPostpone = { actions.onPostponeUpdate(true) },
+                        onDownload = actions.onOpenUpdateDownload,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                bottom = if (hasBottomNav) 78.dp else 14.dp
+                            )
+                    )
+                }
+
                 // Floating toast pill above bottom navigation
                 state.toastMessage?.let { msg ->
+                    val extraUpdatePad = if (state.update.showBanner) 78.dp else 0.dp
                     FloatingToastBanner(
                         message = msg,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
-                            .padding(bottom = if (state.core.enrolled && !state.ownerScreenOpen && !state.isRevoked) 84.dp else 20.dp)
+                            .padding(bottom = (if (hasBottomNav) 84.dp else 20.dp) + extraUpdatePad)
                     )
                 }
             }
@@ -606,6 +633,12 @@ private fun EnrollmentScreen(
                 onClick = { actions.onSubmitEnrollment(inviteInput, deviceIdInput) }
             )
         }
+
+        // Pre-enrollment version & custom update source card (useful for fork builds before joining a network)
+        EnrollmentUpdateSettingsSection(state = state, actions = actions)
+        if (state.update.showBanner) {
+            Spacer(Modifier.height(78.dp))
+        }
     }
 
     if (showQrScanner) {
@@ -618,6 +651,184 @@ private fun EnrollmentScreen(
             },
             onDismiss = { showQrScanner = false }
         )
+    }
+}
+
+@Composable
+private fun UpdateAvailableBottomBar(
+    update: com.wiretire.android.update.UpdateStatusState,
+    onPostpone: () -> Unit,
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var checked by remember(update.latestVersion) { mutableStateOf(false) }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, WtOkMint.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
+        shape = RoundedCornerShape(18.dp),
+        color = WtPanel,
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Доступно обновление v${update.latestVersion}",
+                    color = WtTextPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val sub = buildString {
+                    if (update.filename.isNotBlank()) append(update.filename)
+                    if (update.sha256.length >= 10) {
+                        if (isNotEmpty()) append(" · ")
+                        append("sha256: ").append(update.sha256.take(10)).append("…")
+                    }
+                }
+                if (sub.isNotBlank()) {
+                    Text(
+                        text = sub,
+                        color = WtTextSecondary,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        checked = true
+                        onPostpone()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { isOn ->
+                        checked = isOn
+                        if (isOn) onPostpone()
+                    },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = WtAccent,
+                        uncheckedColor = WtTextSecondary,
+                        checkmarkColor = WtOnAccent
+                    ),
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Отложить",
+                    color = WtTextSecondary,
+                    fontSize = 12.5.sp
+                )
+            }
+
+            Button(
+                onClick = onDownload,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WtOkMint,
+                    contentColor = WtOnAccent
+                )
+            ) {
+                Text("Скачать", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnrollmentUpdateSettingsSection(
+    state: UiState,
+    actions: WireTireUiActions
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var srcInput by remember(state.update.sourceUrl) { mutableStateOf(state.update.sourceUrl) }
+
+    Spacer(Modifier.height(4.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Версия v${state.update.currentVersion} · Обновления",
+            color = WtTextSecondary,
+            fontSize = 12.5.sp
+        )
+        Text(
+            text = if (expanded) "Скрыть" else "Настроить",
+            color = WtAccent,
+            fontSize = 12.5.sp
+        )
+    }
+
+    if (expanded) {
+        PanelContainer {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Источник обновлений (release.json)",
+                    color = WtTextSecondary,
+                    fontSize = 12.5.sp
+                )
+                OutlinedTextField(
+                    value = srcInput,
+                    onValueChange = { srcInput = it },
+                    singleLine = true,
+                    placeholder = { Text(state.update.defaultSourceUrl, color = WtTextFaint) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = wireTireFieldColors(inSheet = false),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.update.isCustomSource) {
+                        WireTireGhostButton(
+                            text = "Сбросить",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                srcInput = state.update.defaultSourceUrl
+                                actions.onSetUpdateSourceUrl("")
+                            }
+                        )
+                    }
+                    WireTireGhostButton(
+                        text = if (state.update.checking) "Проверка…" else "Проверить",
+                        modifier = Modifier.weight(1f),
+                        onClick = actions.onCheckUpdates
+                    )
+                    WireTirePrimaryButton(
+                        text = "Сохранить",
+                        modifier = Modifier.weight(1f),
+                        enabled = srcInput.isNotBlank() && !state.update.checking,
+                        onClick = { actions.onSetUpdateSourceUrl(srcInput.trim()) }
+                    )
+                }
+            }
+        }
     }
 }
 

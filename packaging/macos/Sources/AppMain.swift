@@ -148,6 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             menu.addItem(.separator())
         }
 
+        if let upd = store.state?.update, upd.show_banner, let latest = upd.latest_version {
+            let updItem = NSMenuItem(title: "Доступно обновление v\(latest)…", action: #selector(onOpenMainWindow), keyEquivalent: "")
+            updItem.target = self
+            menu.addItem(updItem)
+            menu.addItem(.separator())
+        }
+
         let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(onOpenMainWindow), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)

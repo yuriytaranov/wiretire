@@ -9,10 +9,11 @@ import (
 	"strings"
 	"syscall"
 
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/sysvpn"
 )
 
-const version = "0.1.0-dev"
+var version = buildinfo.Version
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")

@@ -1578,6 +1578,8 @@ internal fun DeviceProfileSheet(
     var confirmReset by remember { mutableStateOf(false) }
     var editingEndpoint by remember { mutableStateOf(false) }
     var customEndpoint by remember(core.endpoint) { mutableStateOf(core.endpoint) }
+    var editingUpdateSource by remember { mutableStateOf(false) }
+    var customUpdateSource by remember(state.update.sourceUrl) { mutableStateOf(state.update.sourceUrl) }
 
     val knownEndpoints = remember(core.nodes) {
         val list = mutableListOf<Pair<String, String>>()
@@ -1599,6 +1601,10 @@ internal fun DeviceProfileSheet(
         KeyValueRow("Сеть", core.networkId.ifBlank { "—" })
         KeyValueRow("Точка входа", core.endpoint.ifBlank { "—" })
         KeyValueRow("Хранилище ключей", if (state.keystoreBacked) "Android Keystore" else "Локальное")
+        KeyValueRow("Версия приложения", "v${state.update.currentVersion}")
+        if (state.update.available && state.update.latestVersion.isNotBlank()) {
+            KeyValueRow("Доступно обновление", "v${state.update.latestVersion}", valueColor = WtOkMint)
+        }
         if (state.lastSyncAt.isNotBlank()) {
             KeyValueRow("Обновлено", state.lastSyncAt)
         }
@@ -1704,6 +1710,87 @@ internal fun DeviceProfileSheet(
                     onCheckedChange = { actions.onSetAutoReconnectOnBoot(!state.autoReconnectOnBoot) },
                     routeLabel = "Автоподключение после загрузки",
                     enabled = true
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        if (state.update.available && state.update.downloadUrl.isNotBlank()) {
+            WireTirePrimaryButton(
+                text = "Скачать обновление v${state.update.latestVersion}",
+                onClick = actions.onOpenUpdateDownload
+            )
+            if (state.update.sha256.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "SHA-256: ${state.update.sha256}",
+                    color = WtTextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (!editingUpdateSource) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                WireTireGhostButton(
+                    text = if (state.update.checking) "Проверка…" else "Проверить обновления",
+                    modifier = Modifier.weight(1f),
+                    onClick = actions.onCheckUpdates
+                )
+                WireTireGhostButton(
+                    text = if (state.update.isCustomSource) "Источник (свой)" else "Источник обновлений",
+                    modifier = Modifier.weight(1f),
+                    onClick = { editingUpdateSource = true }
+                )
+            }
+        } else {
+            SectionLabel("Источник обновлений (release.json)")
+            OutlinedTextField(
+                value = customUpdateSource,
+                onValueChange = { customUpdateSource = it },
+                singleLine = true,
+                placeholder = { Text(state.update.defaultSourceUrl, color = WtTextFaint) },
+                shape = RoundedCornerShape(15.dp),
+                colors = wireTireFieldColors(inSheet = true),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WireTireGhostButton(
+                    text = "Отмена",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        customUpdateSource = state.update.sourceUrl
+                        editingUpdateSource = false
+                    }
+                )
+                if (state.update.isCustomSource) {
+                    WireTireGhostButton(
+                        text = "По умолчанию",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            customUpdateSource = state.update.defaultSourceUrl
+                            actions.onSetUpdateSourceUrl("")
+                            editingUpdateSource = false
+                        }
+                    )
+                }
+                WireTirePrimaryButton(
+                    text = "Сохранить",
+                    modifier = Modifier.weight(1f),
+                    enabled = customUpdateSource.isNotBlank() && !state.update.checking,
+                    onClick = {
+                        actions.onSetUpdateSourceUrl(customUpdateSource.trim())
+                        editingUpdateSource = false
+                    }
                 )
             }
         }

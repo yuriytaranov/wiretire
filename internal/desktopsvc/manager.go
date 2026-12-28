@@ -24,6 +24,7 @@ import (
 
 	pb "wiretire/api/v1"
 	"wiretire/internal/androidbridge"
+	"wiretire/internal/buildinfo"
 	"wiretire/internal/clientcore"
 	"wiretire/internal/clientipc"
 	"wiretire/internal/control"
@@ -31,6 +32,7 @@ import (
 	"wiretire/internal/qrcode"
 	"wiretire/internal/state"
 	"wiretire/internal/sysvpn"
+	"wiretire/internal/updater"
 )
 
 // DesktopRouteView merges control-plane catalog revisions with local session/SOCKS5/SystemVPN state.
@@ -80,6 +82,8 @@ type OwnerManagementView struct {
 // DesktopState is the unified role-aware state returned over IPC to the desktop GUI, tray, KDE/GNOME widgets, and wiretirectl.
 type DesktopState struct {
 	OS                string                          `json:"os"`
+	Version           string                          `json:"version"`
+	Update            updater.StatusDTO               `json:"update"`
 	ServiceMode       ServiceMode                     `json:"service_mode"`
 	IPCEndpoint       string                          `json:"ipc_endpoint"`
 	PID               int                             `json:"pid"`
@@ -135,8 +139,9 @@ type Options struct {
 // owns the local IPC server (Unix socket / Windows Named Pipe), hot-starts clientcore.Core
 // upon enrollment or OS boot, and enforces strict owner-vs-user role boundaries.
 type Manager struct {
-	opts   Options
-	logger *slog.Logger
+	opts    Options
+	logger  *slog.Logger
+	updater *updater.Checker
 
 	mu            sync.RWMutex
 	core          *clientcore.Core
@@ -166,9 +171,10 @@ func Start(opts Options) (*Manager, error) {
 	}
 
 	m := &Manager{
-		opts:   opts,
-		logger: opts.Logger,
-		stopCh: make(chan struct{}),
+		opts:    opts,
+		logger:  opts.Logger,
+		updater: updater.NewChecker(updater.Options{ConfigDir: opts.ConfigDir}),
+		stopCh:  make(chan struct{}),
 	}
 	m.initSysController()
 
@@ -201,6 +207,7 @@ func Start(opts Options) (*Manager, error) {
 		return nil, err
 	}
 	m.ipcSrv = ipcSrv
+	m.updater.StartBackground()
 	return m, nil
 }
 
@@ -316,6 +323,9 @@ func (m *Manager) TriggerStop() {
 
 func (m *Manager) Close() error {
 	m.TriggerStop()
+	if m.updater != nil {
+		m.updater.Stop()
+	}
 	if m.ipcSrv != nil {
 		_ = m.ipcSrv.Close()
 	}
@@ -374,8 +384,14 @@ func (st *DesktopState) setControlResult(meta *pb.ReadMeta, err error) {
 // BuildState constructs the full role-aware DesktopState.
 // Network management data (Owner field) is populated ONLY when the authenticated user has UserRole == OWNER.
 func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopState {
+	var updSt updater.StatusDTO
+	if m.updater != nil {
+		updSt = m.updater.Status()
+	}
 	st := DesktopState{
 		OS:            runtime.GOOS,
+		Version:       buildinfo.Version,
+		Update:        updSt,
 		ServiceMode:   m.opts.Mode,
 		IPCEndpoint:   m.IPCEndpoint(),
 		PID:           os.Getpid(),
@@ -728,6 +744,8 @@ func (m *Manager) BuildState(ctx context.Context, forceRefresh bool) DesktopStat
 
 func mergeLiveSessionsIntoCached(cached DesktopState, liveBase DesktopState, sessions map[string]clientcore.RouteSessionSnapshot, localEntryHealth map[string]clientcore.LocalEntryNodeHealth) DesktopState {
 	out := cached
+	out.Version = liveBase.Version
+	out.Update = liveBase.Update
 	out.ControlState = liveBase.ControlState
 	out.ControlLastError = liveBase.ControlLastError
 	out.PrimarySystemRouteID = liveBase.PrimarySystemRouteID
@@ -890,6 +908,9 @@ func (m *Manager) registerDesktopHandlers(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/desktop/route/delete", m.handleRouteDelete)
 	mux.HandleFunc("/v1/desktop/device/invite", m.handleSelfDeviceInvite)
 	mux.HandleFunc("/v1/desktop/device/delete", m.handleDeviceDelete)
+	mux.HandleFunc("/v1/desktop/update/check", m.handleUpdateCheck)
+	mux.HandleFunc("/v1/desktop/update/postpone", m.handleUpdatePostpone)
+	mux.HandleFunc("/v1/desktop/update/config", m.handleUpdateConfig)
 
 	// Owner-only network management routes:
 	mux.HandleFunc("/v1/desktop/owner/node/enable", m.handleOwnerNodeEnable)
@@ -906,6 +927,72 @@ func (m *Manager) registerDesktopHandlers(mux *http.ServeMux) {
 func (m *Manager) handleDesktopState(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("refresh") == "1"
 	writeIPCJSON(w, http.StatusOK, m.BuildState(r.Context(), force))
+}
+
+func (m *Manager) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeIPCErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	if m.updater == nil {
+		writeIPCJSON(w, http.StatusOK, updater.StatusDTO{CurrentVersion: buildinfo.Version})
+		return
+	}
+	st, err := m.updater.CheckNow(r.Context(), true)
+	if err != nil {
+		writeIPCErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, st)
+}
+
+func (m *Manager) handleUpdatePostpone(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeIPCErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	var req struct {
+		Postponed bool `json:"postponed"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if m.updater == nil {
+		writeIPCJSON(w, http.StatusOK, updater.StatusDTO{CurrentVersion: buildinfo.Version})
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, m.updater.SetPostponed(req.Postponed))
+}
+
+func (m *Manager) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeIPCErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	var req struct {
+		SourceURL string `json:"source_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeIPCErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if m.updater == nil {
+		writeIPCJSON(w, http.StatusOK, updater.StatusDTO{CurrentVersion: buildinfo.Version})
+		return
+	}
+	st, err := m.updater.SetSourceURL(req.SourceURL)
+	if err != nil {
+		writeIPCErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if st.Supported {
+		checkCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if checked, cerr := m.updater.CheckNow(checkCtx, true); cerr == nil {
+			st = checked
+		}
+		cancel()
+	}
+	writeIPCJSON(w, http.StatusOK, st)
 }
 
 func isCertOrAuthRejectedError(err error) bool {

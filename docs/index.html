@@ -268,7 +268,7 @@
 
   <main class="container">
     <section class="hero">
-      <div class="badge">v0.1.0 · AmneziaWG · Raft + mTLS</div>
+      <div class="badge"><span id="hero-version-tag">v1.0.0</span> · AmneziaWG · Raft + mTLS</div>
       <h1>Личная многоузловая сеть<br /><span class="gradient-text">с ручным контролем маршрута</span></h1>
       <p class="subtitle">
         Сквозное шифрование AmneziaWG до выбранного выходного узла через цепочку собственных VPS-релеев,
@@ -276,7 +276,7 @@
         для macOS, Windows, Linux и Android.
       </p>
       <div class="hero-actions">
-        <a href="#downloads" class="btn btn-primary">Скачать пакеты v0.1.0</a>
+        <a href="#downloads" id="hero-dl-btn" class="btn btn-primary">Скачать пакеты v1.0.0</a>
         <a id="hero-releases-link" href="#" class="btn">Все файлы релиза на GitHub</a>
       </div>
 
@@ -304,17 +304,17 @@
     </section>
 
     <section id="downloads">
-      <h2>Установочные пакеты <span class="tag">v0.1.0</span></h2>
+      <h2>Установочные пакеты <span class="tag" id="dl-version-tag">v1.0.0</span></h2>
       <p class="section-lead">Готовые сборки клиентов и серверного узла из официального релиза GitHub.</p>
       <div class="grid">
         <div class="card">
           <h3>macOS (Apple Silicon)</h3>
           <p>Установщик системной службы <code>LaunchDaemon</code> + нативное приложение <code>WireTire.app</code> (SwiftUI / Menu Bar) и CLI <code>wiretirectl</code>.</p>
           <div class="dl-links">
-            <a class="btn" data-asset="WireTire-0.1.0-arm64.pkg" href="#">
+            <a class="btn" data-pkg-key="macos-arm64" data-asset-tpl="wiretire-macos-{ver}-arm64.pkg" href="#">
               <span>Установщик macOS</span><span class="dl-ext">.pkg · arm64</span>
             </a>
-            <a class="btn" data-asset="WireTire-0.1.0-arm64.dmg" href="#">
+            <a class="btn" data-pkg-key="macos-arm64-dmg" data-asset-tpl="wiretire-macos-{ver}-arm64.dmg" href="#">
               <span>Образ приложения</span><span class="dl-ext">.dmg · arm64</span>
             </a>
           </div>
@@ -324,7 +324,7 @@
           <h3>Windows (x64)</h3>
           <p>Стандартный мастер установки <code>.msi</code>: системная служба Windows, правила брандмауэра Wintun, иконка в трее и нативный Direct2D-клиент.</p>
           <div class="dl-links">
-            <a class="btn" data-asset="wiretire-client-0.1.0-amd64.msi" href="#">
+            <a class="btn" data-pkg-key="windows-amd64" data-asset-tpl="wiretire-windows-{ver}-amd64.msi" href="#">
               <span>Установщик Windows</span><span class="dl-ext">.msi · x64</span>
             </a>
           </div>
@@ -334,7 +334,7 @@
           <h3>Android</h3>
           <p>Нативный клиент на Kotlin / Jetpack Compose (<code>VpnService</code>, автоподключение при старте ОС, выбор приложений, Android Keystore, <code>16 KiB</code> ELF).</p>
           <div class="dl-links">
-            <a class="btn" data-asset="wiretire-android-0.1.0-debug.apk" href="#">
+            <a class="btn" data-pkg-key="android" data-asset-tpl="wiretire-android-{ver}.apk" href="#">
               <span>Пакет Android</span><span class="dl-ext">.apk · arm64/x86_64</span>
             </a>
           </div>
@@ -344,23 +344,23 @@
           <h3>Linux (Клиент и Сервер)</h3>
           <p>Debian / Ubuntu пакеты <code>systemd</code>: клиент с треем / виджетами GNOME и KDE Plasma, а также единый серверный узел <code>wiretire-server</code>.</p>
           <div class="dl-links">
-            <a class="btn" data-asset="wiretire-client_0.1.0_amd64.deb" href="#">
+            <a class="btn" data-pkg-key="linux-client-amd64" data-asset-tpl="wiretire-client_{ver}_amd64.deb" href="#">
               <span>Клиент Linux</span><span class="dl-ext">.deb · amd64</span>
             </a>
-            <a class="btn" data-asset="wiretire-client_0.1.0_arm64.deb" href="#">
+            <a class="btn" data-pkg-key="linux-client-arm64" data-asset-tpl="wiretire-client_{ver}_arm64.deb" href="#">
               <span>Клиент Linux</span><span class="dl-ext">.deb · arm64</span>
             </a>
-            <a class="btn" data-asset="wiretire-server_0.1.0_amd64.deb" href="#">
+            <a class="btn" data-pkg-key="linux-server-amd64" data-asset-tpl="wiretire-server_{ver}_amd64.deb" href="#">
               <span>Сервер VPS</span><span class="dl-ext">.deb · amd64</span>
             </a>
-            <a class="btn" data-asset="wiretire-server_0.1.0_arm64.deb" href="#">
+            <a class="btn" data-pkg-key="linux-server-arm64" data-asset-tpl="wiretire-server_{ver}_arm64.deb" href="#">
               <span>Сервер VPS</span><span class="dl-ext">.deb · arm64</span>
             </a>
           </div>
         </div>
       </div>
       <p style="margin-top: 14px; font-size: 0.88rem; color: var(--muted);">
-        Контрольные суммы всех пакетов: <a data-asset="SHA256SUMS.txt" href="#">SHA256SUMS.txt</a>
+        Контрольные суммы и манифест обновлений: <a data-asset-tpl="SHA256SUMS.txt" href="#">SHA256SUMS.txt</a> · <a href="./release.json">release.json</a>
       </p>
     </section>
 
@@ -390,8 +390,8 @@
     <section id="quickstart">
       <h2>Быстрый старт серверного узла</h2>
       <p class="section-lead">Установка пакета <code>wiretire-server</code> на чистый Debian / Ubuntu VPS и первичная инициализация сети.</p>
-      <pre><code># 1. Установка серверного пакета на Linux VPS
-sudo dpkg -i wiretire-server_0.1.0_amd64.deb
+      <pre><code id="quickstart-code"># 1. Установка серверного пакета на Linux VPS
+sudo dpkg -i wiretire-server_1.0.0_amd64.deb
 
 # 2. Инициализация первой ноды кластера (выдаёт одноразовую ссылку bootstrap.uri)
 sudo /usr/bin/wiretire-server --init \
@@ -461,7 +461,6 @@ sudo systemctl enable --now wiretire-server</code></pre>
 
   <script>
     (function () {
-      var versionTag = "v0.1.0";
       var host = window.location.hostname || "";
       var pathParts = (window.location.pathname || "/").split("/").filter(Boolean);
       var repoUrl = "https://github.com";
@@ -471,17 +470,65 @@ sudo systemctl enable --now wiretire-server</code></pre>
         repoUrl = "https://github.com/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
       }
 
+      function applyRelease(ver, mf) {
+        var cleanVer = (ver || "1.0.0").replace(/^v/i, "");
+        var versionTag = (mf && mf.tag) ? mf.tag : ("v" + cleanVer);
+        var pageUrl = (mf && mf.release_page_url) ? mf.release_page_url : (repoUrl + "/releases/tag/" + versionTag);
+
+        var heroVer = document.getElementById("hero-version-tag");
+        var dlVer = document.getElementById("dl-version-tag");
+        var heroDlBtn = document.getElementById("hero-dl-btn");
+        var heroReleases = document.getElementById("hero-releases-link");
+        if (heroVer) heroVer.textContent = versionTag;
+        if (dlVer) dlVer.textContent = versionTag;
+        if (heroDlBtn) heroDlBtn.textContent = "Скачать пакеты " + versionTag;
+        if (heroReleases) heroReleases.href = pageUrl;
+
+        var qsCode = document.getElementById("quickstart-code");
+        if (qsCode) {
+          qsCode.textContent = qsCode.textContent.replace(/wiretire-server_[0-9A-Za-z.\-]+_amd64\.deb/g, "wiretire-server_" + cleanVer + "_amd64.deb");
+        }
+
+        document.querySelectorAll("[data-asset-tpl]").forEach(function (el) {
+          var key = el.getAttribute("data-pkg-key") || "";
+          var tpl = el.getAttribute("data-asset-tpl") || "";
+          var assetName = tpl.replace("{ver}", cleanVer);
+          var url = repoUrl + "/releases/download/" + versionTag + "/" + assetName;
+          if (mf && mf.packages) {
+            if (key === "macos-arm64-dmg" && mf.packages["macos-arm64"] && mf.packages["macos-arm64"].dmg) {
+              url = mf.packages["macos-arm64"].dmg.url || url;
+              el.title = "SHA-256: " + (mf.packages["macos-arm64"].dmg.sha256 || "");
+            } else if (key && mf.packages[key]) {
+              url = mf.packages[key].url || url;
+              el.title = "SHA-256: " + (mf.packages[key].sha256 || "");
+            }
+          }
+          el.href = url;
+        });
+      }
+
       var navRepo = document.getElementById("nav-repo-link");
       var footerRepo = document.getElementById("footer-repo-link");
-      var heroReleases = document.getElementById("hero-releases-link");
       if (navRepo) navRepo.href = repoUrl;
       if (footerRepo) footerRepo.href = repoUrl;
-      if (heroReleases) heroReleases.href = repoUrl + "/releases/tag/" + versionTag;
 
-      document.querySelectorAll("[data-asset]").forEach(function (el) {
-        var asset = el.getAttribute("data-asset");
-        el.href = repoUrl + "/releases/download/" + versionTag + "/" + asset;
-      });
+      applyRelease("1.0.0", null);
+      fetch("./release.json", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
+        .then(function (mf) {
+          if (mf && mf.version) {
+            if (mf.release_page_url && repoUrl === "https://github.com") {
+              var idx = mf.release_page_url.indexOf("/releases/");
+              if (idx > 0) {
+                repoUrl = mf.release_page_url.slice(0, idx);
+                if (navRepo) navRepo.href = repoUrl;
+                if (footerRepo) footerRepo.href = repoUrl;
+              }
+            }
+            applyRelease(mf.version, mf);
+          }
+        })
+        .catch(function () {});
 
       document.querySelectorAll("[data-gh-doc]").forEach(function (el) {
         var doc = el.getAttribute("data-gh-doc");
