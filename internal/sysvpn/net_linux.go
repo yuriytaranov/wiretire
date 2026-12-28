@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -117,20 +118,46 @@ func isInterfaceUp(name string) bool {
 	return hasUp
 }
 
-// applyNFTKillSwitch atomically creates or replaces ONLY WireTire's owned nftables table
-// (`table inet wiretire_sysvpn`). It NEVER flushes other tables or chains!
-//
-// Security invariant (M09.1/M09.2):
-// - Loopback (`lo`) is allowed so local SOCKS5 listeners (127.0.0.1:1081/1082) work.
-// - ONLY packets carrying kernel fwmark (SO_MARK=0x5754, issued strictly via SO_PEERCRED helper)
-//   going to explicitly listed entry IPs on control/AWG ports may leave physical interfaces.
-//   An ordinary application trying to reach the entry IP directly has mark=0 and is BLOCKED!
-// - When allowTUN is true, IPv4 traffic routed into `tunName` is allowed; IPv6 is explicitly
-//   rejected with icmpv6 admin-prohibited (zero IPv6 leak).
-// - When allowTUN is false (killswitch_armed / blocked), even TUN traffic is blocked while
-//   direct egress remains closed.
+// underlayLAN is discovered locally. Callers cannot supply firewall exceptions over IPC.
+type underlayLAN struct {
+	Interface string   `json:"interface,omitempty"`
+	Subnets   []string `json:"subnets,omitempty"`
+}
+
+func discoverUnderlayLAN(iface string) underlayLAN {
+	if iface == "" || strings.ContainsAny(iface, "*\\") {
+		return underlayLAN{}
+	}
+	out, err := runCmd("ip", "-4", "route", "show", "table", "main", "dev", iface, "scope", "link")
+	if err != nil {
+		return underlayLAN{}
+	}
+	return underlayLAN{Interface: iface, Subnets: privateLinkSubnets(out)}
+}
+
+func privateLinkSubnets(routes string) []string {
+	var subnets []string
+	for _, line := range strings.Split(routes, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || slices.Contains(fields, "via") || slices.Contains(fields, "linkdown") {
+			continue
+		}
+		p, err := netip.ParsePrefix(fields[0])
+		if err != nil || !p.Addr().Is4() || !p.Masked().Addr().IsPrivate() {
+			continue
+		}
+		// 192.168.0.0/13 starts at a private address but also covers public IPs.
+		minBits := map[byte]int{10: 8, 172: 12, 192: 16}[p.Addr().As4()[0]]
+		if p.Bits() >= minBits && p.Bits() < 32 {
+			subnets = append(subnets, p.Masked().String())
+		}
+	}
+	slices.Sort(subnets)
+	return slices.Compact(subnets)
+}
+
 // renderNFTKillSwitch builds the nftables script for WireTire's owned kill-switch table.
-func renderNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, allowTUN bool) (string, error) {
+func renderNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, lan underlayLAN, allowTUN bool) (string, error) {
 	if controlPort == 0 {
 		controlPort = 27443
 	}
@@ -163,9 +190,18 @@ func renderNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries
 	fmt.Fprintf(&b, "  chain output {\n")
 	fmt.Fprintf(&b, "    type filter hook output priority -10; policy drop;\n")
 	fmt.Fprintf(&b, "    oifname \"lo\" accept\n")
+	fmt.Fprintf(&b, "    ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept\n")
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } tcp dport { %s } accept\n", fwmark, entrySet, ctrlPorts)
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } udp dport 20000-29999 accept\n", fwmark, entrySet)
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } %s accept\n", fwmark, entrySet, extraUDPRule)
+	if lan.Interface != "" && len(lan.Subnets) > 0 {
+		// Match the actual physical interface, including while TUN is blocked.
+		// An overlapping tunnel DNS address must remain reachable through TUN.
+		match := fmt.Sprintf("oifname %q ip daddr { %s }", lan.Interface, strings.Join(lan.Subnets, ", "))
+		fmt.Fprintf(&b, "    %s udp dport 53 counter reject with icmp admin-prohibited\n", match)
+		fmt.Fprintf(&b, "    %s tcp dport 53 counter reject with icmp admin-prohibited\n", match)
+		fmt.Fprintf(&b, "    %s accept\n", match)
+	}
 	if allowTUN && tunName != "" {
 		fmt.Fprintf(&b, "    oifname %q meta nfproto ipv4 accept\n", tunName)
 	}
@@ -179,8 +215,8 @@ func renderNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries
 	return b.String(), nil
 }
 
-func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, allowTUN bool) error {
-	script, err := renderNFTKillSwitch(nftTable, tunName, fwmark, allowedEntries, controlPort, allowedUDPPorts, allowTUN)
+func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, lan underlayLAN, allowTUN bool) error {
+	script, err := renderNFTKillSwitch(nftTable, tunName, fwmark, allowedEntries, controlPort, allowedUDPPorts, lan, allowTUN)
 	if err != nil {
 		return err
 	}
@@ -248,6 +284,22 @@ func deleteOwnedTUN(tunName string) {
 		return
 	}
 	_, _ = runCmd("ip", "link", "del", "dev", tunName)
+}
+
+// Only mirror connected private networks into our own table. A blanket lookup
+// of main would also divert unrelated host routes and DHCP-injected routes.
+// Only LAN routes use proto static here. Keep the TUN default and DNS pin intact.
+func replaceLANRoutes(table int, lan underlayLAN) error {
+	tableStr := strconv.Itoa(table)
+	if _, err := runCmd("ip", "-4", "route", "flush", "table", tableStr, "proto", "static"); err != nil {
+		return fmt.Errorf("clear LAN routes: %w", err)
+	}
+	for _, subnet := range lan.Subnets {
+		if _, err := runCmd("ip", "-4", "route", "replace", subnet, "dev", lan.Interface, "scope", "link", "proto", "static", "table", tableStr); err != nil {
+			return fmt.Errorf("add LAN route for %s: %w", subnet, err)
+		}
+	}
+	return nil
 }
 
 // applyPolicyRoutes configures ONLY WireTire's dedicated routing table (51820) and priority-1000
