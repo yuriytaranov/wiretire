@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,8 +73,9 @@ type HelperRequest struct {
 	TunnelCIDR      string   `json:"tunnel_cidr,omitempty"`      // e.g. "10.99.0.10/32"
 	MTU             int      `json:"mtu,omitempty"`              // 1280..1500
 	DNSServer       string   `json:"dns_server,omitempty"`       // IPv4 address, e.g. "203.0.113.11"
-	AllowedEntries  []string `json:"allowed_entries,omitempty"`  // IPv4 addresses of allowed entry node(s)
-	ControlPort     uint16   `json:"control_port,omitempty"`     // default 7443
+	AllowedEntries  []string `json:"allowed_entries,omitempty"`   // IPv4 addresses of allowed entry node(s)
+	AllowedUDPPorts []uint16 `json:"allowed_udp_ports,omitempty"` // explicit AWG/relay UDP ports in addition to 20000-29999 and 51820
+	ControlPort     uint16   `json:"control_port,omitempty"`      // default 7443
 	TargetIP        string   `json:"target_ip,omitempty"`        // for dial_marked_tcp / open_marked_udp
 	TargetPort      uint16   `json:"target_port,omitempty"`      // for dial_marked_tcp / open_marked_udp
 	BlockReason     string   `json:"block_reason,omitempty"`     // e.g. "grant_expired", "exit_unreachable"
@@ -193,6 +196,61 @@ func ValidateEntryIPs(entries []string) ([]string, error) {
 	return out, nil
 }
 
+// ValidateUDPPorts validates, deduplicates, and sorts explicit allowed UDP entry ports.
+func ValidateUDPPorts(ports []uint16) ([]uint16, error) {
+	if len(ports) == 0 {
+		return nil, nil
+	}
+	if len(ports) > 64 {
+		return nil, errors.New("too many allowed UDP ports (max 32)")
+	}
+	seen := make(map[uint16]struct{}, len(ports))
+	out := make([]uint16, 0, len(ports))
+	for _, p := range ports {
+		if p == 0 {
+			return nil, errors.New("allowed_udp_ports: port must be > 0")
+		}
+		if _, dup := seen[p]; !dup {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	if len(out) > 32 {
+		return nil, errors.New("too many allowed UDP ports (max 32)")
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// ExtraAWGUDPPorts returns the sorted deduplicated list of single UDP ports outside the
+// built-in relay range (20000-29999), always including the default AWG port 51820.
+func ExtraAWGUDPPorts(ports []uint16) []uint16 {
+	seen := map[uint16]struct{}{51820: {}}
+	out := []uint16{51820}
+	for _, p := range ports {
+		if p == 0 || (p >= 20000 && p <= 29999) {
+			continue
+		}
+		if _, dup := seen[p]; !dup {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// FormatAWGUDPPortSpec formats the human-readable UDP port list for status output.
+func FormatAWGUDPPortSpec(ports []uint16) string {
+	extra := ExtraAWGUDPPorts(ports)
+	parts := make([]string, 0, 1+len(extra))
+	parts = append(parts, "20000-29999")
+	for _, p := range extra {
+		parts = append(parts, strconv.FormatUint(uint64(p), 10))
+	}
+	return strings.Join(parts, ",")
+}
+
 // ValidateHelperRequest strictly validates every field of an incoming HelperRequest before any OS call.
 func ValidateHelperRequest(req HelperRequest) error {
 	switch req.Action {
@@ -209,6 +267,9 @@ func ValidateHelperRequest(req HelperRequest) error {
 			return err
 		}
 		if _, err := ValidateEntryIPs(req.AllowedEntries); err != nil {
+			return err
+		}
+		if _, err := ValidateUDPPorts(req.AllowedUDPPorts); err != nil {
 			return err
 		}
 		return nil

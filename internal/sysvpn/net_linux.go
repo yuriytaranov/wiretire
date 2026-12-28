@@ -129,17 +129,30 @@ func isInterfaceUp(name string) bool {
 //   rejected with icmpv6 admin-prohibited (zero IPv6 leak).
 // - When allowTUN is false (killswitch_armed / blocked), even TUN traffic is blocked while
 //   direct egress remains closed.
-func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowTUN bool) error {
+// renderNFTKillSwitch builds the nftables script for WireTire's owned kill-switch table.
+func renderNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, allowTUN bool) (string, error) {
 	if controlPort == 0 {
 		controlPort = 27443
 	}
 	if len(allowedEntries) == 0 {
-		return errors.New("cannot arm kill-switch without explicit allowed entry IPs")
+		return "", errors.New("cannot arm kill-switch without explicit allowed entry IPs")
 	}
 	entrySet := strings.Join(allowedEntries, ", ")
 	ctrlPorts := fmt.Sprintf("%d, 7443, 27443", controlPort)
 	if controlPort == 7443 || controlPort == 27443 {
 		ctrlPorts = "7443, 27443"
+	}
+
+	extraUDP := ExtraAWGUDPPorts(allowedUDPPorts)
+	var extraUDPRule string
+	if len(extraUDP) == 1 {
+		extraUDPRule = fmt.Sprintf("udp dport %d", extraUDP[0])
+	} else {
+		parts := make([]string, len(extraUDP))
+		for i, p := range extraUDP {
+			parts[i] = strconv.FormatUint(uint64(p), 10)
+		}
+		extraUDPRule = fmt.Sprintf("udp dport { %s }", strings.Join(parts, ", "))
 	}
 
 	var b strings.Builder
@@ -152,7 +165,7 @@ func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries 
 	fmt.Fprintf(&b, "    oifname \"lo\" accept\n")
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } tcp dport { %s } accept\n", fwmark, entrySet, ctrlPorts)
 	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } udp dport 20000-29999 accept\n", fwmark, entrySet)
-	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } udp dport 51820 accept\n", fwmark, entrySet)
+	fmt.Fprintf(&b, "    meta mark 0x%x ip daddr { %s } %s accept\n", fwmark, entrySet, extraUDPRule)
 	if allowTUN && tunName != "" {
 		fmt.Fprintf(&b, "    oifname %q meta nfproto ipv4 accept\n", tunName)
 	}
@@ -163,8 +176,15 @@ func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries 
 	fmt.Fprintf(&b, "    type filter hook forward priority -10; policy drop;\n")
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
+	return b.String(), nil
+}
 
-	if _, err := runCmdStdin(b.String(), "nft", "-f", "-"); err != nil {
+func applyNFTKillSwitch(nftTable, tunName string, fwmark uint32, allowedEntries []string, controlPort uint16, allowedUDPPorts []uint16, allowTUN bool) error {
+	script, err := renderNFTKillSwitch(nftTable, tunName, fwmark, allowedEntries, controlPort, allowedUDPPorts, allowTUN)
+	if err != nil {
+		return err
+	}
+	if _, err := runCmdStdin(script, "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("apply nftables kill-switch: %w", err)
 	}
 	return nil

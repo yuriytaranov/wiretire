@@ -1,6 +1,7 @@
 package sysvpn
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -50,6 +51,10 @@ func TestValidateHelperRequestRejectsUnsafeInputs(t *testing.T) {
 			req:  HelperRequest{Action: ActionBlockTunnel, RunID: "run1", Generation: 1, BlockReason: "expired; reboot"},
 		},
 		{
+			name: "zero port in allowed_udp_ports",
+			req:  HelperRequest{Action: ActionPrepareKillSwitch, RunID: "run1", Generation: 1, RouteID: "daily", AllowedEntries: []string{"192.0.2.11"}, AllowedUDPPorts: []uint16{38582, 0}},
+		},
+		{
 			name: "dial_marked_tcp zero port",
 			req:  HelperRequest{Action: ActionDialMarkedTCP, RunID: "run1", TargetIP: "192.0.2.11", TargetPort: 0},
 		},
@@ -64,7 +69,7 @@ func TestValidateHelperRequestRejectsUnsafeInputs(t *testing.T) {
 	// Positive cases
 	good := []HelperRequest{
 		{Action: ActionHealth},
-		{Action: ActionPrepareKillSwitch, RunID: "run-abc_1", Generation: 1, RouteID: "daily", AllowedEntries: []string{"192.0.2.11:20000"}},
+		{Action: ActionPrepareKillSwitch, RunID: "run-abc_1", Generation: 1, RouteID: "daily", AllowedEntries: []string{"192.0.2.11:20000"}, AllowedUDPPorts: []uint16{38582, 20000}},
 		{Action: ActionOpenTUN, RunID: "run-abc_1", Generation: 1, RouteID: "daily", TunnelCIDR: "10.99.0.10/32", MTU: 1280},
 		{Action: ActionApplyRoutes, RunID: "run-abc_1", Generation: 1, RouteID: "daily"},
 		{Action: ActionApplyDNS, RunID: "run-abc_1", Generation: 1, RouteID: "daily", DNSServer: "203.0.113.11"},
@@ -78,5 +83,19 @@ func TestValidateHelperRequestRejectsUnsafeInputs(t *testing.T) {
 		if err := ValidateHelperRequest(req); err != nil {
 			t.Fatalf("unexpected error for valid action %s: %v", req.Action, err)
 		}
+	}
+}
+
+func TestExtraAWGUDPPortsAndFormatting(t *testing.T) {
+	got := ExtraAWGUDPPorts([]uint16{38582, 20000, 29999, 51820, 35899, 38582})
+	want := []uint16{35899, 38582, 51820}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ExtraAWGUDPPorts got %v, want %v", got, want)
+	}
+	if spec := FormatAWGUDPPortSpec([]uint16{38582, 20000}); spec != "20000-29999,38582,51820" {
+		t.Fatalf("FormatAWGUDPPortSpec got %q, want %q", spec, "20000-29999,38582,51820")
+	}
+	if spec := FormatAWGUDPPortSpec(nil); spec != "20000-29999,51820" {
+		t.Fatalf("FormatAWGUDPPortSpec(nil) got %q, want %q", spec, "20000-29999,51820")
 	}
 }

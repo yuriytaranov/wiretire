@@ -54,6 +54,7 @@ type persistedHelperState struct {
 	DNSDetail             string            `json:"dns_detail,omitempty"`
 	ControlPort           uint16            `json:"control_port,omitempty"`
 	AllowedEntries        []string          `json:"allowed_entries,omitempty"`
+	AllowedUDPPorts       []uint16          `json:"allowed_udp_ports,omitempty"`
 	UnderlayInterface     string            `json:"underlay_interface,omitempty"`
 	UnderlayGateway       string            `json:"underlay_gateway,omitempty"`
 	OrigResolvCaptured    bool              `json:"orig_resolv_captured,omitempty"`
@@ -204,10 +205,11 @@ func (h *HelperServer) buildStatusLocked() *HelperStatus {
 	exceptions := []string{
 		"loopback:lo (local SOCKS5 127.0.0.1 & Unix IPC)",
 	}
+	udpPortSpec := FormatAWGUDPPortSpec(h.st.AllowedUDPPorts)
 	for _, ep := range cpEntries {
 		exceptions = append(exceptions,
 			fmt.Sprintf("fwmark=0x%x tcp %s:%d (WireTire control)", h.opts.FWMark, ep, ctrlPort),
-			fmt.Sprintf("fwmark=0x%x udp %s:20000-29999,51820 (WireTire AWG transport)", h.opts.FWMark, ep),
+			fmt.Sprintf("fwmark=0x%x udp %s:%s (WireTire AWG transport)", h.opts.FWMark, ep, udpPortSpec),
 		)
 	}
 	dnsMech := h.st.DNSDetail
@@ -414,6 +416,10 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 		if err != nil {
 			return HelperResponse{OK: false, Code: "INVALID_ARGUMENT", Error: err.Error()}, -1, false
 		}
+		udpPorts, err := ValidateUDPPorts(req.AllowedUDPPorts)
+		if err != nil {
+			return HelperResponse{OK: false, Code: "INVALID_ARGUMENT", Error: err.Error()}, -1, false
+		}
 		if len(h.opts.StartupEntries) > 0 {
 			for _, e := range entries {
 				if !slices.Contains(h.opts.StartupEntries, e) {
@@ -441,7 +447,7 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 			ctrlPort = 7443
 		}
 		isReplacing := h.st.Stage != StageOff && h.st.RouteID != "" && h.st.RouteID != req.RouteID && req.Replace
-		if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, entries, ctrlPort, false); err != nil {
+		if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, entries, ctrlPort, udpPorts, false); err != nil {
 			return HelperResponse{OK: false, Code: "INTERNAL", Error: err.Error()}, -1, false
 		}
 		h.st.DNSBackend = dnsInfo.Backend
@@ -450,6 +456,7 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 		h.st.Generation = req.Generation
 		h.st.RouteID = req.RouteID
 		h.st.AllowedEntries = entries
+		h.st.AllowedUDPPorts = udpPorts
 		h.st.ControlPort = ctrlPort
 		h.st.Stage = StageKillSwitchArmed
 		h.st.KillSwitchActive = true
@@ -482,7 +489,7 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 			return HelperResponse{OK: false, Code: "INTERNAL", Error: err.Error()}, -1, false
 		}
 		// Allow IPv4 packets through the newly created TUN while direct physical egress stays strictly blocked!
-		if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, h.st.AllowedEntries, h.st.ControlPort, true); err != nil {
+		if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, h.st.AllowedEntries, h.st.ControlPort, h.st.AllowedUDPPorts, true); err != nil {
 			_ = unix.Close(fd)
 			return HelperResponse{OK: false, Code: "INTERNAL", Error: err.Error()}, -1, false
 		}
@@ -594,7 +601,7 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 			entries = h.opts.StartupEntries
 		}
 		if len(entries) > 0 {
-			if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, entries, h.st.ControlPort, false); err != nil {
+			if err := applyNFTKillSwitch(h.opts.NFTTable, h.opts.TUNName, h.opts.FWMark, entries, h.st.ControlPort, h.st.AllowedUDPPorts, false); err != nil {
 				return HelperResponse{OK: false, Code: "INTERNAL", Error: err.Error()}, -1, false
 			}
 		}
@@ -635,6 +642,7 @@ func (h *HelperServer) dispatch(req HelperRequest) (HelperResponse, int, bool) {
 		h.st.TrafficBlocked = false
 		h.st.BlockReason = ""
 		h.st.RouteID = ""
+		h.st.AllowedUDPPorts = nil
 		h.st.TunnelCIDR = ""
 		h.st.DNSServer = ""
 		h.st.DNSBackend = ""

@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -456,6 +458,39 @@ func (c *Core) allowedEntriesForHelper(extraEndpoints ...string) []string {
 	return validated
 }
 
+// Keep existing SOCKS transports working when arming or replacing a system
+// tunnel. Only non-standard ports need an explicit helper exception.
+func (c *Core) allowedUDPPortsForHelper(extraEndpoints ...string) []uint16 {
+	if _, native := c.sysHelper.(sysvpn.DirectTUNController); native {
+		return nil
+	}
+	var ports []uint16
+	add := func(raw string) {
+		_, port, err := net.SplitHostPort(strings.TrimSpace(raw))
+		if err != nil {
+			return
+		}
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err == nil && p != 0 && p != 51820 && (p < 20000 || p > 29999) {
+			ports = append(ports, uint16(p))
+		}
+	}
+	for _, ep := range extraEndpoints {
+		add(ep)
+	}
+	c.mu.RLock()
+	for _, sess := range c.sessions {
+		if sess.desiredState == DesiredConnected && !sess.manualDisconnect {
+			add(sess.entryEndpoint)
+		}
+	}
+	c.mu.RUnlock()
+
+	// Bound the helper payload by distinct ports, not by candidate IP count.
+	slices.Sort(ports)
+	return slices.Compact(ports)
+}
+
 // preflightSystemReplace validates that a replacement system route is authorized and ready
 // BEFORE tearing down the currently active protected system VPN route (M09 §2.1).
 func (c *Core) preflightSystemReplace(ctx context.Context, routeID string, revNum uint64) (*pb.GetPreparedProfileResponse, awg.Key, error) {
@@ -530,16 +565,18 @@ func (c *Core) systemSessionSupervisor(
 
 		// Step 1: Arm kill-switch BEFORE changing TUN/routes/DNS (direct egress closed immediately!).
 		helperEntries := c.allowedEntriesForHelper("")
+		helperUDPPorts := c.allowedUDPPortsForHelper()
 		ctrlPort := c.controlEndpointPort()
 		ksCtx, ksCancel := context.WithTimeout(ctx, 5*time.Second)
 		ksSt, ksErr := c.sysHelper.PrepareKillSwitch(ksCtx, sysvpn.HelperRequest{
-			RunID:          c.runID,
-			Generation:     sysGen,
-			Takeover:       true,
-			Replace:        replaceMode,
-			RouteID:        routeID,
-			AllowedEntries: helperEntries,
-			ControlPort:    ctrlPort,
+			RunID:           c.runID,
+			Generation:      sysGen,
+			Takeover:        true,
+			Replace:         replaceMode,
+			RouteID:         routeID,
+			AllowedEntries:  helperEntries,
+			AllowedUDPPorts: helperUDPPorts,
+			ControlPort:     ctrlPort,
 		})
 		ksCancel()
 		if ksErr != nil {
@@ -635,23 +672,35 @@ func (c *Core) systemSessionSupervisor(
 			profResp.EntryEndpoint = entryCandidates[0]
 		}
 
-		// Ensure ALL candidate entry IPv4s of the pinned entry node are pinned to the physical gateway before 0.0.0.0/1 TUN routes apply.
-		withRouteEntry := c.allowedEntriesForHelper(entryCandidates...)
-		if len(withRouteEntry) > 0 && strings.Join(withRouteEntry, ",") != strings.Join(helperEntries, ",") {
+		// Ensure ALL candidate entry IPv4s and custom AWG UDP ports of the pinned entry node are permitted
+		// before opening TUN / applying 0.0.0.0/1 TUN routes.
+		endpoints := append([]string{profResp.GetEntryEndpoint()}, entryCandidates...)
+		withRouteEntry := c.allowedEntriesForHelper(endpoints...)
+		withRouteUDPPorts := c.allowedUDPPortsForHelper(endpoints...)
+		if len(withRouteEntry) > 0 && (!slices.Equal(withRouteEntry, helperEntries) || !slices.Equal(withRouteUDPPorts, helperUDPPorts)) {
 			ks2Ctx, ks2Cancel := context.WithTimeout(ctx, 4*time.Second)
-			if ks2St, ks2Err := c.sysHelper.PrepareKillSwitch(ks2Ctx, sysvpn.HelperRequest{
-				RunID:          c.runID,
-				Generation:     sysGen,
-				Takeover:       true,
-				Replace:        true,
-				RouteID:        routeID,
-				AllowedEntries: withRouteEntry,
-				ControlPort:    ctrlPort,
-			}); ks2Err == nil {
-				helperEntries = withRouteEntry
-				c.updateHelperStatus(ks2St)
-			}
+			ks2St, ks2Err := c.sysHelper.PrepareKillSwitch(ks2Ctx, sysvpn.HelperRequest{
+				RunID:           c.runID,
+				Generation:      sysGen,
+				Takeover:        true,
+				Replace:         true,
+				RouteID:         routeID,
+				AllowedEntries:  withRouteEntry,
+				AllowedUDPPorts: withRouteUDPPorts,
+				ControlPort:     ctrlPort,
+			})
 			ks2Cancel()
+			if ks2Err != nil {
+				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "helper_unavailable",
+					fmt.Sprintf("update kill-switch for route entry: %v", ks2Err), true, false)
+				signalFirst()
+				if !sleepWithJitter(ctx, delay) {
+					return
+				}
+				delay = min(delay*2, c.opts.MaxRetryDelay)
+				continue
+			}
+			c.updateHelperStatus(ks2St)
 		}
 
 		// Step 3: Open kernel TUN (either via privileged direct controller on macOS/Windows or via

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,5 +408,19 @@ func TestM07_AllowedRemoteEntriesAndRetryStopOnDisconnect(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	if attempts.Load() != countAfterDisc {
 		t.Fatalf("retries continued after manual Disconnect: %d -> %d", countAfterDisc, attempts.Load())
+	}
+}
+
+func TestAllowedUDPPortsForHelper(t *testing.T) {
+	c := &Core{sessions: map[string]*routeSession{
+		"socks": {entryEndpoint: "192.0.2.1:35899", desiredState: DesiredConnected},
+		"off":   {entryEndpoint: "192.0.2.2:11111", desiredState: DesiredOff},
+	}}
+	candidates := []string{"192.0.2.1:20000", "192.0.2.2:51820", "invalid", "192.0.2.3:0"}
+	for i := 0; i < 80; i++ {
+		candidates = append(candidates, "192.0.2.4:38582")
+	}
+	if got := c.allowedUDPPortsForHelper(candidates...); !slices.Equal(got, []uint16{35899, 38582}) {
+		t.Fatalf("unexpected UDP exceptions: %v", got)
 	}
 }
