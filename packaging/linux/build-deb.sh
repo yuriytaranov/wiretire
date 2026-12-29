@@ -328,7 +328,8 @@ EOF
   cat >"${srv_pkg}/usr/share/doc/wiretire-server/README.md" <<'EOF'
 # WireTire Server Node
 
-Installing this package does NOT start a server or modify network settings.
+First installation leaves the server stopped. Upgrading to a newer version restarts
+a running wiretire-server.service, subject to local policy. Upgrade one node at a time.
 Initialize an empty data directory with `wiretire-server --init ...` or join an existing cluster
 with `wiretire-server --join ...`, edit `/etc/wiretire/server.env`, then enable `wiretire-server.service`.
 EOF
@@ -358,6 +359,14 @@ mkdir -p /var/lib/wiretire-server
 chmod 0700 /var/lib/wiretire-server
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
+  # On configure, $2 is the last successfully configured version (empty on first install).
+  if [ "$1" = configure ] && [ -n "${2:-}" ]; then
+    version=$(dpkg-query -W -f='${Version}' wiretire-server)
+    if dpkg --compare-versions "$2" lt "$version" && systemctl is-active --quiet wiretire-server.service; then
+      # Respect policy-rc.d and keep a node stopped if it was stopped during the upgrade.
+      deb-systemd-invoke try-restart wiretire-server.service
+    fi
+  fi
 fi
 exit 0
 EOF
