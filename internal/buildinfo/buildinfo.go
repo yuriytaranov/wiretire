@@ -11,7 +11,7 @@ import (
 //	-X wiretire/internal/buildinfo.Version=X.Y.Z
 //	-X wiretire/internal/buildinfo.DefaultUpdateURL=https://<owner>.github.io/<repo>/release.json
 var (
-	Version          = "1.0.0"
+	Version          = "1.0.1"
 	DefaultUpdateURL = "https://yuriytaranov.github.io/wiretire/release.json"
 )
 
