@@ -57,6 +57,7 @@ make build-linux-deb      # dist/linux/wiretire-{client,server}_<ver>_{amd64,arm
 make build-windows-msi    # dist/windows/wiretire-windows-<ver>-amd64.msi
 make build-android-apk    # dist/android/wiretire-android-<ver>.apk (подписанный release APK)
 make release-manifest     # dist/SHA256SUMS.txt + docs/release.json для GitHub Pages
+make apt-repo             # dist/apt/ из четырёх уже собранных .deb и локального ключа
 
 # Кросс-компиляция серверных и клиентских бинарников для Linux
 make build-linux-amd64
@@ -68,11 +69,45 @@ make check-secrets
 
 ### Пакеты Debian / Ubuntu (`.deb`)
 
-Сборка отдельных пакетов `wiretire-client` и `wiretire-server` (`amd64` и `arm64`) с единицами `systemd` (при наличии `dpkg-deb` или изолированной Lima VM):
+**Установка через APT для amd64 и arm64.** Источник заработает после публикации открытого ключа на GitHub Pages и первого релиза с `InRelease`. В релизе `v1.0.0` индекса ещё нет.
+
+Скачайте ключ и сверьте его полный отпечаток с отпечатком, полученным от владельца по доверенному каналу. Для этих команд нужны `curl` и `gpg`.
 
 ```bash
-make build-linux-deb
+curl -fsSLo wiretire.asc https://yuriytaranov.github.io/wiretire/wiretire.asc
+gpg --show-keys --fingerprint wiretire.asc
 ```
+
+Если отпечаток совпал, привяжите ключ к источнику WireTire.
+
+```bash
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo install -m 0644 wiretire.asc /etc/apt/keyrings/wiretire.asc
+sudo tee /etc/apt/sources.list.d/wiretire.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://github.com/yuriytaranov/wiretire/releases/
+Suites: latest/download/
+Signed-By: /etc/apt/keyrings/wiretire.asc
+EOF
+sudo apt update
+sudo apt install wiretire-client   # на компьютере
+# sudo apt install wiretire-server # на сервере
+```
+
+Дальнейшие версии приходят через `sudo apt update` и `sudo apt upgrade`. APT читает индекс из последнего релиза, а сами пакеты скачивает по путям с конкретным тегом, например `download/v1.0.1/wiretire-client_1.0.1_amd64.deb`.
+
+**Сборка и публикация для владельца.** На Mac установите GnuPG (`brew install gnupg`). Команда `make apt-keygen` создаёт отдельный ключ подписи в `~/.config/wiretire-release/apt-gnupg` (учитывает `XDG_CONFIG_HOME`). Задайте пароль, сохраните защищённую резервную копию и сообщите пользователям отпечаток. Добавьте в Git только открытый ключ `docs/wiretire.asc` и дождитесь публикации Pages. Повторный запуск сохраняет тот же ключ.
+
+```bash
+make apt-keygen       # один раз на машине сборки
+make build-release    # собирает все платформы, подписывает индекс и обновляет release.json
+```
+
+Для отдельной сборки Linux выполните `make build-linux-deb`, затем `make apt-repo`. На Mac индекс строится в запущенной Lima VM (`make lab-up`), подпись создаётся на Mac. На Debian/Ubuntu можно запустить `make apt-repo` с готовыми пакетами в `dist/linux/`. Обычная сборка `.deb` ключа не требует.
+
+Перед публикацией **каждого Latest** приложите к черновику релиза `v<версия из VERSION>` все четыре `.deb` этой версии и три файла из `dist/apt/` (`InRelease`, `Packages`, `Packages.gz`) под исходными именами. Публикуйте их вместе с остальными артефактами после успешной сборки. Релиз без индекса, помеченный как Latest, сломает обновления APT. Сохраняйте старые теги и пакеты для клиентов с закешированным индексом.
+
+Проверка на Linux без `sudo` — `make test-apt`. Нужны Python 3, GnuPG, APT и dpkg. Тест использует временные ключи, локальный HTTP-сервер и отдельную базу dpkg.
 
 ### Android APK
 

@@ -1,5 +1,7 @@
 .PHONY: help build install uninstall build-linux-arm64 build-linux-amd64 build-linux-deb build-windows-amd64 build-windows-msi build-macos-pkg build-macos-dmg build-android-bridge android-release-keygen build-android-apk build-android-apk-debug release-manifest build-release build-darwin-arm64 test test-unit check-secrets lab-up lab-m00 lab-m01 lab-m01-perf lab-m03 lab-m04 lab-m05 lab-m05-recheck lab-vps-bench lab-vps512-bench lab-m06 lab-m07 lab-m08 lab-m09-demo lab-m09 lab-m10 verify-m03 lab-clean proto
 
+.PHONY: apt-keygen apt-repo test-apt
+
 WIRETIRE_VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 WIRETIRE_UPDATE_URL ?= https://yuriytaranov.github.io/wiretire/release.json
 GO_LDFLAGS := -X wiretire/internal/buildinfo.Version=$(WIRETIRE_VERSION) -X wiretire/internal/buildinfo.DefaultUpdateURL=$(WIRETIRE_UPDATE_URL)
@@ -20,10 +22,13 @@ help:
 	@echo "  make build-macos-dmg        Build macOS disk image into ./dist/macos/wiretire-macos-$(WIRETIRE_VERSION)-<arch>.dmg"
 	@echo "  make build-windows-msi      Cross-build Windows installer into ./dist/windows/wiretire-windows-$(WIRETIRE_VERSION)-amd64.msi"
 	@echo "  make build-linux-deb        Build Debian/Ubuntu .deb packages (amd64 & arm64) into ./dist/linux"
+	@echo "  make apt-keygen             Create or re-export the local APT signing key (public key in docs/wiretire.asc)"
+	@echo "  make apt-repo               Sign a flat GitHub Releases index from existing .deb files into ./dist/apt"
+	@echo "  make test-apt               Test signed APT installation and upgrades in a temporary Linux root"
 	@echo "  make android-release-keygen Generate 60-year Android release signing keystore outside repo (~/.config/wiretire-release/)"
 	@echo "  make build-android-apk      Build release-signed Android APK into ./dist/android/wiretire-android-$(WIRETIRE_VERSION).apk"
 	@echo "  make release-manifest       Generate ./dist/SHA256SUMS.txt and ./docs/release.json for GitHub Pages"
-	@echo "  make build-release          Build all release distributions (macOS, Windows, Linux, Android) + release.json"
+	@echo "  make build-release          Build all release distributions, signed APT index and release.json"
 	@echo "  make build-linux-arm64      Cross-compile Linux arm64 binaries"
 	@echo "  make build-linux-amd64      Cross-compile Linux amd64 binaries"
 	@echo "  make build-darwin-arm64     Cross-compile macOS arm64 binaries"
@@ -190,7 +195,19 @@ build-android-apk-debug: build-android-bridge
 release-manifest:
 	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" go run ./packaging/release/gen_manifest.go
 
-build-release: build-macos-pkg build-macos-dmg build-windows-msi build-linux-deb build-android-apk release-manifest
+apt-keygen:
+	bash packaging/linux/apt-repo.sh keygen
+
+apt-repo:
+	WIRETIRE_VERSION="$(WIRETIRE_VERSION)" LIMA_VM="$(LIMA_VM)" bash packaging/linux/apt-repo.sh build
+
+test-apt:
+	python3 test/apt_repository.py
+
+# Wait for all artifacts, including both architectures, even with make -j.
+build-release: build-macos-pkg build-macos-dmg build-windows-msi build-linux-deb build-android-apk
+	$(MAKE) apt-repo
+	$(MAKE) release-manifest
 
 build-darwin-arm64:
 	mkdir -p $(BIN_DIR)/darwin-arm64
