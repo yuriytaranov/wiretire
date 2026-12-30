@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
 	pb "wiretire/api/v1"
@@ -323,6 +324,10 @@ func NewServer(opts ServerOptions) (*Server, error) {
 
 	s.grpcServer = grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(tlsCfg)),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             20 * time.Second,
+			PermitWithoutStream: true,
+		}),
 		grpc.ChainUnaryInterceptor(s.unaryAuthInterceptor),
 		grpc.ChainStreamInterceptor(s.streamAuthInterceptor),
 	)

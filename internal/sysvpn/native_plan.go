@@ -749,8 +749,9 @@ func (n *NativeController) RefreshUnderlay(ctx context.Context, _ string, _ uint
 	defer n.mu.Unlock()
 	info, err := n.detector.DetectUnderlay(ctx, n.runner)
 	if err == nil && info.InterfaceName != "" && !strings.HasPrefix(info.InterfaceName, "utun") && info.InterfaceName != n.state.TUNName {
-		if n.state.Underlay.InterfaceName != info.InterfaceName && len(n.state.AllowedEntries) > 0 && info.GatewayIP != "" {
-			// Re-pin entry host routes to the newly switched physical gateway (e.g. Wi-Fi <-> Ethernet).
+		underlayChanged := n.state.Underlay.InterfaceName != info.InterfaceName || n.state.Underlay.GatewayIP != info.GatewayIP
+		if n.state.FirewallArmed && underlayChanged && len(n.state.AllowedEntries) > 0 && info.GatewayIP != "" {
+			// Re-pin entry host routes to the newly switched physical gateway (e.g. Wi-Fi <-> Ethernet or new Wi-Fi subnet after sleep).
 			if specs, perr := BuildKillSwitchPlan(n.platform, n.state.AllowedEntries, info); perr == nil {
 				_ = n.runSpecsLocked(ctx, specs)
 			}
@@ -764,6 +765,9 @@ func (n *NativeController) RefreshUnderlay(ctx context.Context, _ string, _ uint
 		}
 		if prevPort != "" && n.state.DNSModified && n.state.Underlay.HardwarePort == "" {
 			n.state.Underlay.HardwarePort = prevPort
+		}
+		if underlayChanged && n.state.Stage != StageOff {
+			n.persistLocked()
 		}
 	}
 	return n.statusLocked(), nil

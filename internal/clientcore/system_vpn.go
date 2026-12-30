@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -294,18 +295,22 @@ func (c *Core) updateHelperStatus(st sysvpn.HelperStatus) {
 	if st.UnderlayInterface != "" {
 		c.underlayIface = st.UnderlayInterface
 	}
+	if st.UnderlayGateway != "" {
+		c.underlayGateway = st.UnderlayGateway
+	}
 	c.mu.Unlock()
 	c.broadcastSnapshot()
 }
 
-// underlayWatchLoop monitors physical underlay interface changes (e.g. eth0 -> eth1) via the helper
-// and rebinds all active WireTire marked UDP sockets (system VPN + all independent SOCKS5) plus
-// resets the control-plane gRPC connection without altering any user route chain or revision.
+// underlayWatchLoop monitors physical underlay interface and gateway changes (e.g. eth0 -> eth1
+// or Wi-Fi subnet/DHCP recovery after sleep) via the helper and rebinds all active WireTire marked
+// UDP sockets (system VPN + all independent SOCKS5) plus resets the control-plane gRPC connection
+// without altering any user route chain or revision.
 func (c *Core) underlayWatchLoop() {
 	defer c.wg.Done()
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
-	var lastIface string
+	var lastIface, lastGw string
 
 	for {
 		select {
@@ -325,13 +330,25 @@ func (c *Core) underlayWatchLoop() {
 			c.mu.Lock()
 			c.helperStatus = st
 			newIface := st.UnderlayInterface
+			newGw := st.UnderlayGateway
 			prev := lastIface
 			if prev == "" {
 				prev = c.underlayIface
 			}
+			prevGw := lastGw
+			if prevGw == "" {
+				prevGw = c.underlayGateway
+			}
 			c.underlayIface = newIface
+			if newGw != "" {
+				c.underlayGateway = newGw
+			}
+			ifaceSwitched := newIface != "" && prev != "" && newIface != prev
+			gwSwitched := newGw != "" && prevGw != "" && newGw != prevGw
+			gwRecovered := newGw != "" && prevGw == "" && lastIface != ""
+			networkChanged := ifaceSwitched || gwSwitched || gwRecovered
 			var binds []*awg.MarkedUDPBind
-			if newIface != "" && prev != "" && newIface != prev {
+			if networkChanged {
 				for _, sess := range c.sessions {
 					if sess.markedBind != nil {
 						binds = append(binds, sess.markedBind)
@@ -340,12 +357,13 @@ func (c *Core) underlayWatchLoop() {
 			}
 			c.mu.Unlock()
 
-			if newIface != "" && prev != "" && newIface != prev {
-				c.logger.Info("underlay interface switched; rebinding WireTire transport sockets",
-					"from", prev, "to", newIface, "marked_binds", len(binds))
+			if networkChanged {
+				c.logger.Info("underlay network changed; rebinding WireTire transport sockets",
+					"from_iface", prev, "to_iface", newIface, "from_gw", prevGw, "to_gw", newGw, "marked_binds", len(binds))
 				c.mu.Lock()
 				clear(c.entryIPHealth)
 				clear(c.entryNodeHealth)
+				c.signalRetryWakeLocked()
 				c.mu.Unlock()
 				c.resetConn()
 				for _, mb := range binds {
@@ -358,6 +376,7 @@ func (c *Core) underlayWatchLoop() {
 			if newIface != "" {
 				lastIface = newIface
 			}
+			lastGw = newGw
 		}
 	}
 }
@@ -511,6 +530,9 @@ func (c *Core) preflightSystemReplace(ctx context.Context, routeID string, revNu
 		ClientPublicAwgKey: privKey.PublicKey().Base64(),
 	})
 	if err != nil {
+		if ctx.Err() == nil && shouldResetControlConn(err) {
+			c.resetConnIf(cc)
+		}
 		return nil, awg.Key{}, err
 	}
 	c.mu.RLock()
@@ -590,10 +612,10 @@ func (c *Core) systemSessionSupervisor(
 			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "helper_unavailable",
 				fmt.Sprintf("prepare kill-switch failed: %v", ksErr), true, false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 		c.updateHelperStatus(ksSt)
@@ -612,12 +634,14 @@ func (c *Core) systemSessionSupervisor(
 
 		var profResp *pb.GetPreparedProfileResponse
 		var profErr error
+		var usedCC *grpc.ClientConn
 		if prefetchedProf != nil && !usedPrefetch {
 			profResp = prefetchedProf
 			usedPrefetch = true
 		} else {
 			profCtx, profCancel := context.WithTimeout(ctx, 5*time.Second)
 			cc, dialErr := c.getConn()
+			usedCC = cc
 			if dialErr != nil {
 				profErr = dialErr
 			} else {
@@ -652,12 +676,15 @@ func (c *Core) systemSessionSupervisor(
 				signalFirst()
 				return
 			}
+			if ctx.Err() == nil && usedCC != nil && shouldResetControlConn(profErr) {
+				c.resetConnIf(usedCC)
+			}
 			c.recordSystemFailure(routeID, gen, VPNRetrying, classifyErrorReason(profErr), "connecting", profErr.Error(), true, false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 
@@ -694,10 +721,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "helper_unavailable",
 					fmt.Sprintf("update kill-switch for route entry: %v", ks2Err), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 			c.updateHelperStatus(ks2St)
@@ -723,10 +750,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
 					fmt.Sprintf("create direct system TUN failed: %v", err), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 			tunCtx, tunCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -743,10 +770,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_config_failed",
 					fmt.Sprintf("configure direct system TUN failed: %v", tunErr), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 			c.updateHelperStatus(tunSt)
@@ -764,10 +791,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "tun_open_failed",
 					fmt.Sprintf("open system TUN failed: %v", tunErr), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 			c.updateHelperStatus(tunSt)
@@ -776,10 +803,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "awg_start_failed",
 					fmt.Sprintf("start system AWG TUN: %v", err), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 		}
@@ -805,10 +832,10 @@ func (c *Core) systemSessionSupervisor(
 			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "routes_failed",
 				fmt.Sprintf("apply policy routes: %v", rtErr), true, false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 		c.updateHelperStatus(rtSt)
@@ -829,10 +856,10 @@ func (c *Core) systemSessionSupervisor(
 				c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonHelperUnavailable, "dns_failed",
 					fmt.Sprintf("apply DNS: %v", dnsErr), true, false)
 				signalFirst()
-				if !sleepWithJitter(ctx, delay) {
+				if !c.sleepRetry(ctx, delay, true) {
 					return
 				}
-				delay = min(delay*2, c.opts.MaxRetryDelay)
+				delay = c.nextRetryDelay(delay)
 				continue
 			}
 			c.updateHelperStatus(dnsSt)
@@ -891,10 +918,10 @@ func (c *Core) systemSessionSupervisor(
 			c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, blockReason,
 				fmt.Sprintf("system AWG verification failed: %v", verErr), true, false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 
@@ -945,10 +972,10 @@ func (c *Core) systemSessionSupervisor(
 				c.updateHelperStatus(bst)
 			}
 			bCancel()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 		case systemWatchLeaseExpired:
 			// Keep kill-switch STRICTLY ARMED with wt0 closed!
 			// Wait for Control Plane to return; if authorized, re-establish same pinned path;
@@ -1065,24 +1092,29 @@ func (c *Core) watchActiveSystemTunnel(
 							c.mu.Unlock()
 							c.broadcastSnapshot()
 						}
-					} else if rerr != nil && isTerminalAuthError(rerr) {
-						reason := model.ReasonGrantExpired
-						blockReason := "grant_expired"
-						st := VPNBlocked
-						if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
-							reason = model.ReasonDeviceRevoked
-							blockReason = "device_revoked"
-							st = VPNAuthRequired
+					} else if rerr != nil {
+						if isTerminalAuthError(rerr) {
+							reason := model.ReasonGrantExpired
+							blockReason := "grant_expired"
+							st := VPNBlocked
+							if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
+								reason = model.ReasonDeviceRevoked
+								blockReason = "device_revoked"
+								st = VPNAuthRequired
+							}
+							bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
+							if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
+								RunID: c.runID, Generation: c.helperGen(), Takeover: true, BlockReason: blockReason,
+							}); berr == nil {
+								c.updateHelperStatus(bst)
+							}
+							bCancel()
+							c.recordSystemFailure(routeID, gen, st, reason, blockReason, rerr.Error(), true, true)
+							return systemWatchStop
 						}
-						bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)
-						if bst, berr := c.sysHelper.BlockTunnel(bCtx, sysvpn.HelperRequest{
-							RunID: c.runID, Generation: c.helperGen(), Takeover: true, BlockReason: blockReason,
-						}); berr == nil {
-							c.updateHelperStatus(bst)
+						if ctx.Err() == nil && shouldResetControlConn(rerr) {
+							c.resetConnIf(cc)
 						}
-						bCancel()
-						c.recordSystemFailure(routeID, gen, st, reason, blockReason, rerr.Error(), true, true)
-						return systemWatchStop
 					}
 				}
 			}
@@ -1093,6 +1125,14 @@ func (c *Core) watchActiveSystemTunnel(
 				vCtx, vCancel := context.WithTimeout(ctx, 3*time.Second)
 				egressIP, verr := tun.Verify(vCtx, profResp.GetDnsServer(), verifyURL)
 				vCancel()
+				if verr != nil && c.inPostWakeWindow(postWakeVerifyGrace) && (validUntil.IsZero() || validUntil.After(c.nowFn().UTC().Add(2*time.Second))) {
+					c.rebindSessionSocket(routeID, gen)
+					if sleepCtx(ctx, time.Second) {
+						vCtx2, vCancel2 := context.WithTimeout(ctx, 3*time.Second)
+						egressIP, verr = tun.Verify(vCtx2, profResp.GetDnsServer(), verifyURL)
+						vCancel2()
+					}
+				}
 				if verr != nil {
 					c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
 					c.recordSystemFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, "exit_unreachable",
@@ -1152,6 +1192,9 @@ func (c *Core) waitControlRecoveryAfterLeaseExpiry(
 			if perr == nil {
 				// Control plane is back and device is authorized! Resume pinned path!
 				return true
+			}
+			if ctx.Err() == nil && shouldResetControlConn(perr) {
+				c.resetConnIf(cc)
 			}
 			if strings.Contains(perr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(perr) == codes.Unauthenticated {
 				bCtx, bCancel := context.WithTimeout(c.ctx, 3*time.Second)

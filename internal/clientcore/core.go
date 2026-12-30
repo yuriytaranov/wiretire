@@ -155,11 +155,14 @@ type Core struct {
 	nodes         map[string]*pb.Node
 	observations  []*pb.LinkObservation
 	sessions      map[string]*routeSession
-	sysGen        uint64
-	helperStatus  sysvpn.HelperStatus
+	sysGen          uint64
+	helperStatus    sysvpn.HelperStatus
 	underlayIface   string
+	underlayGateway string
 	entryIPHealth   map[string]entryIPRecord
 	entryNodeHealth map[string]entryNodeRecord
+	lastWakeAt      time.Time
+	retryWakeCh     chan struct{}
 	closed          bool
 
 	ccMu sync.Mutex
@@ -262,6 +265,7 @@ func Open(opts Options) (*Core, error) {
 		nodes:        make(map[string]*pb.Node),
 		sessions:     make(map[string]*routeSession),
 		subs:         make(map[uint64]chan CoreSnapshot),
+		retryWakeCh:  make(chan struct{}),
 		sysGen:       1,
 		ctx:          ctx,
 		cancel:       cancel,
@@ -272,6 +276,7 @@ func Open(opts Options) (*Core, error) {
 		if hst, herr := helperCli.Health(hCtx); herr == nil {
 			c.helperStatus = hst
 			c.underlayIface = hst.UnderlayInterface
+			c.underlayGateway = hst.UnderlayGateway
 			if hst.Generation >= c.sysGen {
 				c.sysGen = hst.Generation + 1
 			}
@@ -284,8 +289,9 @@ func Open(opts Options) (*Core, error) {
 	_ = c.refreshRemoteState(syncCtx)
 	syncCancel()
 
-	c.wg.Add(1)
+	c.wg.Add(2)
 	go c.controlWatchLoop()
+	go c.sleepWakeWatchLoop()
 
 	if helperCli != nil {
 		c.wg.Add(1)
@@ -369,8 +375,12 @@ func (c *Core) getConn() (*grpc.ClientConn, error) {
 }
 
 func (c *Core) resetConn() {
+	c.resetConnIf(nil)
+}
+
+func (c *Core) resetConnIf(target *grpc.ClientConn) {
 	c.ccMu.Lock()
-	if c.cc != nil {
+	if c.cc != nil && (target == nil || c.cc == target) {
 		_ = c.cc.Close()
 		c.cc = nil
 	}
@@ -387,11 +397,17 @@ func (c *Core) refreshRemoteState(ctx context.Context) error {
 	rResp, err := pb.NewRoutesServiceClient(cc).ListRoutes(ctx, &pb.ListRoutesRequest{})
 	if err != nil {
 		c.setControlError(err)
+		if ctx.Err() == nil && shouldResetControlConn(err) {
+			c.resetConnIf(cc)
+		}
 		return err
 	}
 	gResp, err := pb.NewTopologyServiceClient(cc).GetGraph(ctx, &pb.GetGraphRequest{})
 	if err != nil {
 		c.setControlError(err)
+		if ctx.Err() == nil && shouldResetControlConn(err) {
+			c.resetConnIf(cc)
+		}
 		return err
 	}
 
@@ -500,8 +516,8 @@ func (c *Core) controlWatchLoop() {
 		})
 		if err != nil {
 			c.setControlError(err)
-			c.resetConn()
-			if !sleepCtx(c.ctx, backoff) {
+			c.resetConnIf(cc)
+			if !c.sleepRetry(c.ctx, backoff, false) {
 				return
 			}
 			backoff = min(backoff*2, 5*time.Second)
@@ -520,7 +536,7 @@ func (c *Core) controlWatchLoop() {
 					c.stopAllSessionsOnRevocation()
 					return
 				}
-				c.resetConn()
+				c.resetConnIf(cc)
 				break
 			}
 
@@ -530,7 +546,7 @@ func (c *Core) controlWatchLoop() {
 			}
 		}
 
-		if !sleepCtx(c.ctx, backoff) {
+		if !c.sleepRetry(c.ctx, backoff, false) {
 			return
 		}
 		backoff = min(backoff*2, 5*time.Second)
@@ -778,6 +794,9 @@ func (c *Core) GetTopology(ctx context.Context, fromNodeID string) (*pb.GetGraph
 	resp, err := pb.NewTopologyServiceClient(cc).GetGraph(ctx, &pb.GetGraphRequest{FromNodeId: fromNodeID})
 	if err != nil {
 		c.setControlError(err)
+		if ctx.Err() == nil && shouldResetControlConn(err) {
+			c.resetConnIf(cc)
+		}
 		return nil, err
 	}
 	return resp, nil
@@ -1371,12 +1390,15 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 				signalFirst()
 				return
 			}
+			if ctx.Err() == nil && cc != nil && shouldResetControlConn(profErr) {
+				c.resetConnIf(cc)
+			}
 			c.recordSessionFailure(routeID, gen, VPNRetrying, classifyErrorReason(profErr), profErr.Error(), false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 
@@ -1411,10 +1433,10 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 		if err != nil {
 			c.recordSessionFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, fmt.Sprintf("start netstack AWG: %v", err), false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 		if mb != nil {
@@ -1472,10 +1494,10 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 			c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
 			c.recordSessionFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, fmt.Sprintf("AWG verification failed: %v", verErr), false)
 			signalFirst()
-			if !sleepWithJitter(ctx, delay) {
+			if !c.sleepRetry(ctx, delay, true) {
 				return
 			}
-			delay = min(delay*2, c.opts.MaxRetryDelay)
+			delay = c.nextRetryDelay(delay)
 			continue
 		}
 
@@ -1497,10 +1519,10 @@ func (c *Core) sessionSupervisor(ctx context.Context, routeID string, gen uint64
 		// Upstream broke -> close broken tunnel (SOCKS5 listener stays bound!) and retry SAME pinned path.
 		_ = tun.Close()
 		c.clearSessionTunnel(routeID, gen, tun)
-		if !sleepWithJitter(ctx, delay) {
+		if !c.sleepRetry(ctx, delay, true) {
 			return
 		}
-		delay = min(delay*2, c.opts.MaxRetryDelay)
+		delay = c.nextRetryDelay(delay)
 	}
 }
 
@@ -1560,15 +1582,20 @@ func (c *Core) watchActiveTunnel(
 					if rerr == nil && renewed.GetValidUntilUnixNs() > 0 {
 						validUntil = time.Unix(0, renewed.GetValidUntilUnixNs()).UTC()
 						c.updateSessionLease(routeID, gen, validUntil)
-					} else if rerr != nil && isTerminalAuthError(rerr) {
-						reason := model.ReasonGrantExpired
-						st := VPNError
-						if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
-							reason = model.ReasonDeviceRevoked
-							st = VPNAuthRequired
+					} else if rerr != nil {
+						if isTerminalAuthError(rerr) {
+							reason := model.ReasonGrantExpired
+							st := VPNError
+							if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
+								reason = model.ReasonDeviceRevoked
+								st = VPNAuthRequired
+							}
+							c.recordSessionFailure(routeID, gen, st, reason, rerr.Error(), true)
+							return false
 						}
-						c.recordSessionFailure(routeID, gen, st, reason, rerr.Error(), true)
-						return false
+						if ctx.Err() == nil && shouldResetControlConn(rerr) {
+							c.resetConnIf(cc)
+						}
 					}
 				}
 			}
@@ -1577,6 +1604,14 @@ func (c *Core) watchActiveTunnel(
 			vCtx, vCancel := context.WithTimeout(ctx, 3*time.Second)
 			egressIP, verr := tun.Verify(vCtx, profResp.GetDnsServer(), verifyURL)
 			vCancel()
+			if verr != nil && c.inPostWakeWindow(postWakeVerifyGrace) && (validUntil.IsZero() || validUntil.After(c.nowFn().UTC().Add(2*time.Second))) {
+				c.rebindSessionSocket(routeID, gen)
+				if sleepCtx(ctx, time.Second) {
+					vCtx2, vCancel2 := context.WithTimeout(ctx, 3*time.Second)
+					egressIP, verr = tun.Verify(vCtx2, profResp.GetDnsServer(), verifyURL)
+					vCancel2()
+				}
+			}
 			if verr != nil {
 				c.reportAWGStatusBestEffort(routeID, profResp.GetRevision(), "unreachable", pb.UIReason_UI_REASON_EXIT_UNREACHABLE)
 				c.recordSessionFailure(routeID, gen, VPNRetrying, model.ReasonExitUnreachable, fmt.Sprintf("tunnel health check failed: %v", verr), false)
@@ -2260,6 +2295,156 @@ func isTerminalAuthError(err error) bool {
 		return true
 	}
 	return false
+}
+
+func shouldResetControlConn(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || isTerminalAuthError(err) {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, string(model.ReasonQuorumUnavailable)) || strings.Contains(msg, "NOT_LEADER") {
+		return false
+	}
+	switch status.Code(err) {
+	case codes.OK, codes.Canceled, codes.InvalidArgument, codes.NotFound,
+		codes.AlreadyExists, codes.PermissionDenied, codes.FailedPrecondition,
+		codes.Aborted, codes.OutOfRange, codes.Unimplemented, codes.Unauthenticated:
+		return false
+	default:
+		return true
+	}
+}
+
+const (
+	sleepDetectTickInterval = 500 * time.Millisecond
+	sleepJumpThreshold      = 5 * time.Second
+	postWakeFastRetryWindow = 30 * time.Second
+	postWakeMaxRetryDelay   = 2 * time.Second
+	postWakeVerifyGrace     = 15 * time.Second
+)
+
+func (c *Core) sleepWakeWatchLoop() {
+	defer c.wg.Done()
+	t := time.NewTicker(sleepDetectTickInterval)
+	defer t.Stop()
+	lastWall := c.nowFn().UTC().Round(0)
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-t.C:
+			nowWall := c.nowFn().UTC().Round(0)
+			jump := nowWall.Sub(lastWall)
+			lastWall = nowWall
+			if jump >= sleepJumpThreshold {
+				c.handleSystemWake(jump)
+			}
+		}
+	}
+}
+
+func (c *Core) handleSystemWake(sleepDur time.Duration) {
+	now := c.nowFn().UTC()
+	c.logger.Info("detected system wake from sleep; refreshing control and transport sockets",
+		"sleep_duration", sleepDur.Round(time.Millisecond))
+
+	c.mu.Lock()
+	c.lastWakeAt = now
+	clear(c.entryIPHealth)
+	clear(c.entryNodeHealth)
+	var binds []*awg.MarkedUDPBind
+	for _, sess := range c.sessions {
+		if sess.markedBind != nil {
+			binds = append(binds, sess.markedBind)
+		}
+	}
+	c.signalRetryWakeLocked()
+	c.mu.Unlock()
+
+	c.resetConn()
+
+	if c.sysHelper != nil {
+		rCtx, rCancel := context.WithTimeout(c.ctx, 2*time.Second)
+		if st, err := c.sysHelper.RefreshUnderlay(rCtx, c.runID, c.helperGen()); err == nil {
+			c.updateHelperStatus(st)
+		}
+		rCancel()
+	}
+
+	for _, mb := range binds {
+		if rerr := mb.Rebind(); rerr != nil {
+			c.logger.Debug("post-wake marked UDP rebind deferred", "err", rerr)
+		}
+	}
+}
+
+func (c *Core) signalRetryWakeLocked() {
+	if c.retryWakeCh != nil {
+		close(c.retryWakeCh)
+	}
+	c.retryWakeCh = make(chan struct{})
+}
+
+func (c *Core) signalRetryWake() {
+	c.mu.Lock()
+	c.signalRetryWakeLocked()
+	c.mu.Unlock()
+}
+
+func (c *Core) inPostWakeWindow(window time.Duration) bool {
+	c.mu.RLock()
+	wakeAt := c.lastWakeAt
+	c.mu.RUnlock()
+	if wakeAt.IsZero() {
+		return false
+	}
+	elapsed := c.nowFn().UTC().Sub(wakeAt)
+	return elapsed >= 0 && elapsed <= window
+}
+
+func (c *Core) nextRetryDelay(cur time.Duration) time.Duration {
+	next := min(cur*2, c.opts.MaxRetryDelay)
+	if c.inPostWakeWindow(postWakeFastRetryWindow) && next > postWakeMaxRetryDelay {
+		next = max(c.opts.BaseRetryDelay, min(next, postWakeMaxRetryDelay))
+	}
+	return next
+}
+
+func (c *Core) sleepRetry(ctx context.Context, base time.Duration, withJitter bool) bool {
+	if c.inPostWakeWindow(postWakeFastRetryWindow) && base > postWakeMaxRetryDelay {
+		base = max(c.opts.BaseRetryDelay, min(base, postWakeMaxRetryDelay))
+	}
+	d := base
+	if withJitter {
+		factor := 0.8 + mathrand.Float64()*0.4 // [0.8, 1.2]
+		d = time.Duration(float64(base) * factor)
+	}
+	c.mu.RLock()
+	wakeCh := c.retryWakeCh
+	c.mu.RUnlock()
+
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wakeCh:
+		return ctx.Err() == nil
+	case <-t.C:
+		return true
+	}
+}
+
+func (c *Core) rebindSessionSocket(routeID string, gen uint64) {
+	c.mu.RLock()
+	var mb *awg.MarkedUDPBind
+	if sess := c.sessions[routeID]; sess != nil && sess.generation == gen {
+		mb = sess.markedBind
+	}
+	c.mu.RUnlock()
+	if mb != nil {
+		_ = mb.Rebind()
+	}
 }
 
 func classifyErrorReason(err error) model.UIReason {

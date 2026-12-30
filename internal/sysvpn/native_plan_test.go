@@ -281,3 +281,119 @@ func TestNativeControllerExternalVPNConflictAndLANPreservation(t *testing.T) {
 		t.Fatalf("expected teardown to reset self-poisoned tunnel DNS back to Empty (DHCP), got: %+v", td)
 	}
 }
+
+type mutableDetector struct {
+	info UnderlayInfo
+}
+
+func (d *mutableDetector) CheckPrivileges() error { return nil }
+func (d *mutableDetector) DetectUnderlay(_ context.Context, _ CommandRunner) (UnderlayInfo, error) {
+	return d.info, nil
+}
+func (d *mutableDetector) OpenBoundUDP(_ context.Context, _ UnderlayInfo, _ string, _ uint16) (*net.UDPConn, error) {
+	addr, _ := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	return net.ListenUDP("udp4", addr)
+}
+func (d *mutableDetector) DialBoundTCP(ctx context.Context, _ UnderlayInfo, addr string) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, "tcp", addr)
+}
+
+func TestNativeControllerRefreshUnderlayRepinsEntriesOnSameInterfaceGatewayChange(t *testing.T) {
+	tmp := t.TempDir()
+	runner := &mockCommandRunner{}
+	det := &mutableDetector{
+		info: UnderlayInfo{
+			InterfaceName:  "en0",
+			InterfaceIndex: 4,
+			GatewayIP:      "192.0.2.1",
+			HardwarePort:   "Wi-Fi",
+			PreviousDNS:    []string{"192.0.2.53"},
+		},
+	}
+
+	ctrl, err := NewNativeController(NativeControllerOptions{
+		Platform:      "darwin",
+		StateFilePath: filepath.Join(tmp, "wake_gw.json"),
+		Runner:        runner,
+		Detector:      det,
+	})
+	if err != nil {
+		t.Fatalf("NewNativeController: %v", err)
+	}
+
+	ctx := context.Background()
+	// When VPN is StageOff, RefreshUnderlay must not arm pf or install host routes.
+	if _, err := ctrl.RefreshUnderlay(ctx, "run-idle", 1); err != nil {
+		t.Fatalf("RefreshUnderlay(off): %v", err)
+	}
+	if len(runner.recorded) != 0 {
+		t.Fatalf("expected zero commands while StageOff, got %+v", runner.recorded)
+	}
+
+	if _, err := ctrl.PrepareKillSwitch(ctx, HelperRequest{
+		RunID:          "run-wake",
+		Generation:     1,
+		RouteID:        "work",
+		AllowedEntries: []string{"198.51.100.10:27443"},
+	}); err != nil {
+		t.Fatalf("PrepareKillSwitch: %v", err)
+	}
+	if _, err := ctrl.ConfigureCreatedTUN(ctx, "utun5", HelperRequest{
+		RunID:      "run-wake",
+		Generation: 1,
+		RouteID:    "work",
+		TunnelCIDR: "10.99.0.2/32",
+		MTU:        1280,
+	}); err != nil {
+		t.Fatalf("ConfigureCreatedTUN: %v", err)
+	}
+	if _, err := ctrl.ApplyDNS(ctx, HelperRequest{
+		RunID:      "run-wake",
+		Generation: 1,
+		RouteID:    "work",
+		DNSServer:  "10.99.0.1",
+	}); err != nil {
+		t.Fatalf("ApplyDNS: %v", err)
+	}
+
+	runner.recorded = nil
+	// Simulate waking up on a different Wi-Fi network (still en0, new gateway 203.0.113.1, Wi-Fi DNS still showing tunnel DNS).
+	det.info.GatewayIP = "203.0.113.1"
+	det.info.PreviousDNS = []string{"10.99.0.1"}
+
+	st, err := ctrl.RefreshUnderlay(ctx, "run-wake", 1)
+	if err != nil {
+		t.Fatalf("RefreshUnderlay(active): %v", err)
+	}
+	if st.UnderlayGateway != "203.0.113.1" {
+		t.Fatalf("expected updated UnderlayGateway 203.0.113.1, got %q", st.UnderlayGateway)
+	}
+
+	var sawRepinnedRoute bool
+	for _, c := range runner.recorded {
+		joined := c.Name + " " + strings.Join(c.Args, " ")
+		if strings.Contains(joined, "route -n add -host 198.51.100.10 203.0.113.1") {
+			sawRepinnedRoute = true
+		}
+	}
+	if !sawRepinnedRoute {
+		t.Fatalf("expected entry host route repinned to new gateway 203.0.113.1 on same en0, got %+v", runner.recorded)
+	}
+
+	// Verify original pre-VPN DNS (192.0.2.53) was preserved across RefreshUnderlay!
+	runner.recorded = nil
+	if _, err := ctrl.Teardown(ctx, HelperRequest{RunID: "run-wake", Generation: 1, RouteID: "work"}); err != nil {
+		t.Fatalf("Teardown: %v", err)
+	}
+	var sawRestoredOrigDNS bool
+	for _, c := range runner.recorded {
+		joined := c.Name + " " + strings.Join(c.Args, " ")
+		if strings.Contains(joined, "networksetup -setdnsservers Wi-Fi 192.0.2.53") {
+			sawRestoredOrigDNS = true
+		}
+	}
+	if !sawRestoredOrigDNS {
+		t.Fatalf("expected original pre-VPN DNS 192.0.2.53 restored on teardown, got %+v", runner.recorded)
+	}
+}

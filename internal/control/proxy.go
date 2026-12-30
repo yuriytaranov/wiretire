@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -697,10 +698,17 @@ func DialMTLSClusterWithLeaderProxyDialer(
 		return lastErr
 	}
 
+	clientKeepalive := grpc.WithKeepaliveParams(keepalive.ClientParameters{
+		Time:                5 * time.Minute,
+		Timeout:             15 * time.Second,
+		PermitWithoutStream: false,
+	})
+
 	if len(candidates) == 1 {
 		dialOpts := []grpc.DialOption{
 			grpc.WithTransportCredentials(credentials.NewTLS(outerTLS)),
 			grpc.WithChainUnaryInterceptor(interceptor),
+			clientKeepalive,
 		}
 		if outerDial != nil {
 			dialOpts = append(dialOpts, grpc.WithContextDialer(outerDial))
@@ -716,6 +724,7 @@ func DialMTLSClusterWithLeaderProxyDialer(
 	dialOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(newPreHandshakedTLSCreds()),
 		grpc.WithChainUnaryInterceptor(interceptor),
+		clientKeepalive,
 		grpc.WithContextDialer(func(dctx context.Context, _ string) (net.Conn, error) {
 			conn, _, derr := raceDialTLSControlEndpoints(dctx, networkID, candidates, outerTLS, outerDial)
 			return conn, derr

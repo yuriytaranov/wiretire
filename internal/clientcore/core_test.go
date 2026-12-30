@@ -424,3 +424,230 @@ func TestAllowedUDPPortsForHelper(t *testing.T) {
 		t.Fatalf("unexpected UDP exceptions: %v", got)
 	}
 }
+
+// blackholeTCPProxy forwards TCP connections to targetAddr, allowing all currently open connections
+// to be frozen mid-flight (discarding client writes and sending zero bytes/FIN/RST back, matching
+// a dead NAT mapping after system sleep) while newly dialed connections work normally.
+type blackholeTCPProxy struct {
+	ln     net.Listener
+	target string
+
+	mu     sync.Mutex
+	active []*blackholeConn
+}
+
+type blackholeConn struct {
+	frozen atomic.Bool
+}
+
+func startBlackholeTCPProxy(t *testing.T, targetAddr string) *blackholeTCPProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &blackholeTCPProxy{ln: ln, target: targetAddr}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			cli, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.DialTimeout("tcp", p.target, 2*time.Second)
+			if err != nil {
+				_ = cli.Close()
+				continue
+			}
+			bc := &blackholeConn{}
+			p.mu.Lock()
+			p.active = append(p.active, bc)
+			p.mu.Unlock()
+
+			// Client -> Upstream (drops writes silently once frozen, keeping client socket half-open).
+			go func(c, u net.Conn, state *blackholeConn) {
+				defer c.Close()
+				buf := make([]byte, 16*1024)
+				for {
+					n, rerr := c.Read(buf)
+					if n > 0 && !state.frozen.Load() {
+						if _, werr := u.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if rerr != nil {
+						if !state.frozen.Load() {
+							_ = u.Close()
+						}
+						return
+					}
+				}
+			}(cli, up, bc)
+
+			// Upstream -> Client (stops forwarding once frozen without sending FIN/RST to client).
+			go func(c, u net.Conn, state *blackholeConn) {
+				buf := make([]byte, 16*1024)
+				for {
+					n, rerr := u.Read(buf)
+					if state.frozen.Load() {
+						_ = u.Close()
+						return
+					}
+					if n > 0 {
+						if _, werr := c.Write(buf[:n]); werr != nil {
+							_ = u.Close()
+							return
+						}
+					}
+					if rerr != nil {
+						if !state.frozen.Load() {
+							_ = c.Close()
+						}
+						return
+					}
+				}
+			}(cli, up, bc)
+		}
+	}()
+	return p
+}
+
+func (p *blackholeTCPProxy) Addr() string { return p.ln.Addr().String() }
+
+func (p *blackholeTCPProxy) FreezeExistingConnections() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	count := 0
+	for _, bc := range p.active {
+		if !bc.frozen.Swap(true) {
+			count++
+		}
+	}
+	return count
+}
+
+func TestSleepWakeAndDeadControlSocketRecovery(t *testing.T) {
+	_, realAddr, ownerDir, _ := startTestControlCluster(t)
+	proxy := startBlackholeTCPProxy(t, realAddr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	var clockOffsetNs atomic.Int64
+	nowFn := func() time.Time {
+		return time.Now().Add(time.Duration(clockOffsetNs.Load()))
+	}
+
+	var tunMu sync.Mutex
+	var latestTun *fakeTunnel
+	var tunBuilds atomic.Int32
+
+	core, err := Open(Options{
+		ConfigDir:           ownerDir,
+		EndpointOverride:    proxy.Addr(),
+		HealthCheckInterval: 200 * time.Millisecond,
+		BaseRetryDelay:      80 * time.Millisecond,
+		MaxRetryDelay:       15 * time.Second,
+		Now:                 nowFn,
+		TunnelFactory: func(_ context.Context, _ awg.DeviceConfig) (TunnelHandle, error) {
+			tunBuilds.Add(1)
+			ft := &fakeTunnel{}
+			tunMu.Lock()
+			latestTun = ft
+			tunMu.Unlock()
+			return ft, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer core.Shutdown(ctx)
+
+	snap, err := core.Connect(ctx, ConnectRequest{
+		RouteRef: "work",
+		Mode:     ModeSOCKS5,
+	})
+	if err != nil || snap.VPNState != VPNConnected {
+		t.Fatalf("initial Connect failed: snap=%+v err=%v", snap, err)
+	}
+
+	// Wait briefly for WatchChanges stream to establish over the proxy.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && core.Status().ControlState != ControlConnected {
+		time.Sleep(40 * time.Millisecond)
+	}
+	if core.Status().ControlState != ControlConnected {
+		t.Fatalf("expected ControlConnected before sleep, got %s", core.Status().ControlState)
+	}
+
+	// Scenario 1: Simulate 2-minute system sleep (still well within 5m peer lease):
+	// - All pre-sleep TCP sockets are silently blackholed by NAT expiry (zero FIN/RST).
+	// - Pre-sleep AWG tunnel fails health checks on wake (e.g. Wi-Fi re-associated with new NAT state),
+	//   forcing a full GetPreparedProfile reconnect.
+	if frozen := proxy.FreezeExistingConnections(); frozen == 0 {
+		t.Fatal("expected at least one open gRPC TCP connection to freeze before sleep")
+	}
+	tunMu.Lock()
+	preSleepTun := latestTun
+	tunMu.Unlock()
+	preSleepTun.verifyErr.Store(errors.New("stale pre-sleep UDP NAT mapping"))
+	buildsBeforeWake := tunBuilds.Load()
+
+	// Advance wall clock by 2 minutes -> sleepWakeWatchLoop must detect wake within ~500ms,
+	// immediately drop the blackholed gRPC channel (without waiting 5s GetPreparedProfile timeout!),
+	// and rebuild the tunnel in < 4s.
+	wakeStart := time.Now()
+	clockOffsetNs.Add(int64(2 * time.Minute))
+
+	recoveredAfterWake := false
+	for time.Since(wakeStart) < 4500*time.Millisecond {
+		st := core.Status()
+		var routeOK bool
+		for _, r := range st.Routes {
+			if r.RouteID == "work" && r.VPNState == VPNConnected && tunBuilds.Load() > buildsBeforeWake {
+				routeOK = true
+			}
+		}
+		if routeOK && st.ControlState == ControlConnected {
+			recoveredAfterWake = true
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if !recoveredAfterWake {
+		t.Fatalf("failed fast recovery after simulated sleep/wake (builds=%d->%d, elapsed=%s): %+v",
+			buildsBeforeWake, tunBuilds.Load(), time.Since(wakeStart), core.Status())
+	}
+
+	// Scenario 2: Silent NAT drop on gRPC TCP socket WITHOUT an OS sleep jump:
+	// Freeze open TCP sockets again and fail the current tunnel. The first GetPreparedProfile hits
+	// its 5s RPC deadline on the dead TCP socket, must call resetConnIf(cc), and must succeed on
+	// the immediate next retry (~5.2-7.5s total instead of hanging forever on the frozen socket).
+	proxy.FreezeExistingConnections()
+	tunMu.Lock()
+	curTun := latestTun
+	tunMu.Unlock()
+	buildsBeforeDrop := tunBuilds.Load()
+	curTun.verifyErr.Store(errors.New("simulated upstream drop"))
+
+	dropStart := time.Now()
+	recoveredAfterDrop := false
+	for time.Since(dropStart) < 9*time.Second {
+		st := core.Status()
+		for _, r := range st.Routes {
+			if r.RouteID == "work" && r.VPNState == VPNConnected && tunBuilds.Load() > buildsBeforeDrop {
+				recoveredAfterDrop = true
+				break
+			}
+		}
+		if recoveredAfterDrop {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if !recoveredAfterDrop {
+		t.Fatalf("failed to reset dead gRPC socket after GetPreparedProfile timeout (builds=%d->%d): %+v",
+			buildsBeforeDrop, tunBuilds.Load(), core.Status())
+	}
+}
