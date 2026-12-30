@@ -1,66 +1,66 @@
 {
   "schema_version": 1,
-  "version": "1.0.2",
-  "tag": "v1.0.2",
-  "published_at": "2026-12-30T16:44:43Z",
-  "release_page_url": "https://github.com/yuriytaranov/wiretire/releases/tag/v1.0.2",
-  "notes": "Быстрое автоматическое переподключение VPN и SOCKS5 после выхода системы из режима сна, сброс зависших gRPC-соединений при таймаутах сети и перепривязка маршрутов при смене шлюза Wi-Fi.",
+  "version": "1.0.3",
+  "tag": "v1.0.3",
+  "published_at": "2026-12-30T18:04:29Z",
+  "release_page_url": "https://github.com/yuriytaranov/wiretire/releases/tag/v1.0.3",
+  "notes": "Автоматическая передача лидерства Raft узлу с наилучшей связностью в частично связанных сетях, конкурентная обработка входящих mTLS-рукопожатий Raft без блокировки очереди и автоматическая очистка адресов удалённых из кластера нод в профилях клиентов.",
   "packages": {
     "android": {
-      "version": "1.0.2",
-      "filename": "wiretire-android-1.0.2.apk",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-android-1.0.2.apk",
-      "sha256": "bed8245177a2e9ddd9d9254cc0c0152c1a9e623737090187b0035681e52f2d91",
-      "size": 50365082
+      "version": "1.0.3",
+      "filename": "wiretire-android-1.0.3.apk",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-android-1.0.3.apk",
+      "sha256": "e07ad4ba8a8ba645d0429fd2ca921f4cbb4a5caa00ae195ec152be8046c149be",
+      "size": 50365089
     },
     "linux-client-amd64": {
-      "version": "1.0.2",
-      "filename": "wiretire-client_1.0.2_amd64.deb",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-client_1.0.2_amd64.deb",
-      "sha256": "2c33871dbcc6dbcc761be39564402c78f73556ce6deae501fd19019744185110",
-      "size": 40008822
+      "version": "1.0.3",
+      "filename": "wiretire-client_1.0.3_amd64.deb",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-client_1.0.3_amd64.deb",
+      "sha256": "194f2cb413563fdd94a344fe7544aa1ff242e3936ffe67866491f1ff11ea2e17",
+      "size": 40013456
     },
     "linux-client-arm64": {
-      "version": "1.0.2",
-      "filename": "wiretire-client_1.0.2_arm64.deb",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-client_1.0.2_arm64.deb",
-      "sha256": "d6768279595fee270de291a58703b9c0cd7ba5eff73739700bc382a74f072484",
-      "size": 36561100
+      "version": "1.0.3",
+      "filename": "wiretire-client_1.0.3_arm64.deb",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-client_1.0.3_arm64.deb",
+      "sha256": "8908289e4a45e1049c1c54b39debc57b65a95031bd83d53a0e232c17414c30ab",
+      "size": 36564834
     },
     "linux-server-amd64": {
-      "version": "1.0.2",
-      "filename": "wiretire-server_1.0.2_amd64.deb",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-server_1.0.2_amd64.deb",
-      "sha256": "f813fa9fa4af36f8dc9ffa0801c5077ebfa8dcbab10dbf26d1c293e2258f420a",
-      "size": 13083630
+      "version": "1.0.3",
+      "filename": "wiretire-server_1.0.3_amd64.deb",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-server_1.0.3_amd64.deb",
+      "sha256": "790dd29c5749f2fe845532258353a50a9e11b98d3a9bccadb10126909ffa53af",
+      "size": 13097372
     },
     "linux-server-arm64": {
-      "version": "1.0.2",
-      "filename": "wiretire-server_1.0.2_arm64.deb",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-server_1.0.2_arm64.deb",
-      "sha256": "940c0b0d6af50e2057e60abb85c265f920b567037db2aa677fc397c76b0e1558",
-      "size": 11983882
+      "version": "1.0.3",
+      "filename": "wiretire-server_1.0.3_arm64.deb",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-server_1.0.3_arm64.deb",
+      "sha256": "940d13f17d596803511d983df14700219e025202fac04bfedd8dac64af24e8a8",
+      "size": 11997296
     },
     "macos-arm64": {
-      "version": "1.0.2",
-      "filename": "wiretire-macos-1.0.2-arm64.pkg",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-macos-1.0.2-arm64.pkg",
-      "sha256": "7a8cd1f8ece5c2bef4aa710aadfab20bd98b4ca93b891b7c5fc607f1624daf81",
-      "size": 39822079,
+      "version": "1.0.3",
+      "filename": "wiretire-macos-1.0.3-arm64.pkg",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-macos-1.0.3-arm64.pkg",
+      "sha256": "588ebe6801cd559bdd5d6b6d67a113bb1c000b155fc9dcc862d528c61734c2c3",
+      "size": 39827028,
       "dmg": {
-        "version": "1.0.2",
-        "filename": "wiretire-macos-1.0.2-arm64.dmg",
-        "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-macos-1.0.2-arm64.dmg",
-        "sha256": "3cb8b3069bfe5af4ebf752df334c85b4d66017dfb6594ea73a9a045bb0d17368",
-        "size": 43950165
+        "version": "1.0.3",
+        "filename": "wiretire-macos-1.0.3-arm64.dmg",
+        "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-macos-1.0.3-arm64.dmg",
+        "sha256": "404680862646964da9a2ed916bb38222e9e37c2da2fee88242bbebd1cb28deaf",
+        "size": 43958442
       }
     },
     "windows-amd64": {
-      "version": "1.0.2",
-      "filename": "wiretire-windows-1.0.2-amd64.msi",
-      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.2/wiretire-windows-1.0.2-amd64.msi",
-      "sha256": "d11ec71304d143253dcfbd61596c139b55c6de0c4da6d957ff0638a198f04ba5",
-      "size": 30178816
+      "version": "1.0.3",
+      "filename": "wiretire-windows-1.0.3-amd64.msi",
+      "url": "https://github.com/yuriytaranov/wiretire/releases/download/v1.0.3/wiretire-windows-1.0.3-amd64.msi",
+      "sha256": "1bfe00cbf19f2c6011d9733001ee57a059a3e02c80fddc05298ccb35483fd56b",
+      "size": 30170624
     }
   }
 }
