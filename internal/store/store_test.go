@@ -2,10 +2,15 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
+	"net"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
+
 	"wiretire/internal/model"
+	"wiretire/internal/pki"
 	"wiretire/internal/state"
 )
 
@@ -107,5 +112,123 @@ func TestSingleNodeStorePersistenceAndCompaction(t *testing.T) {
 	resDup, err := st2.Apply(context.Background(), userCmd)
 	if err != nil || !resDup.Deduplicated || resDup.CommittedRevision != 3 {
 		t.Fatalf("expected deduplicated replay after restart, got res=%+v err=%v", resDup, err)
+	}
+}
+
+type staticRaftTLSProvider struct {
+	netID string
+	id    string
+	cert  tls.Certificate
+	roots []string
+	nodes map[string]model.Node
+	now   time.Time
+}
+
+func (p *staticRaftTLSProvider) NetworkID() string                       { return p.netID }
+func (p *staticRaftTLSProvider) NodeID() string                          { return p.id }
+func (p *staticRaftTLSProvider) NodeTLSKeyPair() (tls.Certificate, bool) { return p.cert, true }
+func (p *staticRaftTLSProvider) TrustRootsPEM() []string                 { return p.roots }
+func (p *staticRaftTLSProvider) AllowedNodes() (map[string]model.Node, bool) {
+	return p.nodes, true
+}
+func (p *staticRaftTLSProvider) Now() time.Time { return p.now }
+
+func TestMTLSStreamLayer_StalledHandshakesDoNotBlockHealthyPeers(t *testing.T) {
+	now := time.Now().UTC()
+	ca, err := pki.NewCA("raft-hol-net", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeNodeCert := func(nodeID string) (tls.Certificate, string) {
+		pub, priv, gerr := pki.GenerateKeyPair()
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		certPEM, _, serr := ca.SignNodeKey(pub, nodeID, nil, []net.IP{net.ParseIP("127.0.0.1")}, now, 24*time.Hour)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		keyPEM, _ := pki.MarshalPrivateKeyPEM(priv)
+		pair, xerr := tls.X509KeyPair(certPEM, keyPEM)
+		if xerr != nil {
+			t.Fatal(xerr)
+		}
+		fp, _ := pki.FingerprintPublicKey(pub)
+		return pair, fp
+	}
+
+	certA, fpA := makeNodeCert("relay-a")
+	certB, fpB := makeNodeCert("relay-b")
+	nodes := map[string]model.Node{
+		"relay-a": {NodeID: "relay-a", IdentityRef: fpA, Enabled: true},
+		"relay-b": {NodeID: "relay-b", IdentityRef: fpB, Enabled: true},
+	}
+	roots := []string{string(ca.CertPEM)}
+
+	layerA, err := NewMTLSStreamLayer("127.0.0.1:0", "", &staticRaftTLSProvider{
+		netID: "raft-hol-net", id: "relay-a", cert: certA, roots: roots, nodes: nodes, now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer layerA.Close()
+
+	layerB, err := NewMTLSStreamLayer("127.0.0.1:0", "", &staticRaftTLSProvider{
+		netID: "raft-hol-net", id: "relay-b", cert: certB, roots: roots, nodes: nodes, now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer layerB.Close()
+
+	// Open 10 stalled TCP connections to layerA that send partial bytes and freeze mid-handshake.
+	var stalled []net.Conn
+	for i := 0; i < 10; i++ {
+		c, derr := net.Dial("tcp", layerA.Addr().String())
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		_, _ = c.Write([]byte{0x16, 0x03, 0x01})
+		stalled = append(stalled, c)
+	}
+	defer func() {
+		for _, c := range stalled {
+			_ = c.Close()
+		}
+	}()
+
+	// Healthy peer relay-b must still complete its mTLS handshake and be returned by Accept() immediately (< 1s, not 50s!).
+	acceptedCh := make(chan net.Conn, 1)
+	go func() {
+		conn, aerr := layerA.Accept()
+		if aerr == nil {
+			acceptedCh <- conn
+		}
+	}()
+
+	start := time.Now()
+	clientConn, err := layerB.Dial(raft.ServerAddress(layerA.Addr().String()), 1*time.Second)
+	if err != nil {
+		t.Fatalf("healthy peer Dial blocked behind stalled handshakes: %v", err)
+	}
+	defer clientConn.Close()
+
+	select {
+	case srvConn := <-acceptedCh:
+		_ = srvConn.Close()
+	case <-time.After(1 * time.Second):
+		t.Fatal("Accept() was head-of-line blocked by stalled TLS handshakes")
+	}
+	if elapsed := time.Since(start); elapsed > 1*time.Second {
+		t.Fatalf("healthy handshake took too long (%s)", elapsed)
+	}
+
+	// Close() must abort remaining stalled handshakes promptly.
+	closeStart := time.Now()
+	if err := layerA.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed > 500*time.Millisecond {
+		t.Fatalf("Close() hung on stalled handshakes (%s)", elapsed)
 	}
 }

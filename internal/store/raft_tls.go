@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -25,15 +26,37 @@ type RaftTLSProvider interface {
 	Now() time.Time
 }
 
+const maxConcurrentRaftHandshakes = 32
+
+type raftAcceptResult struct {
+	conn net.Conn
+	err  error
+}
+
 // MTLSStreamLayer implements raft.StreamLayer over mutual-TLS 1.3 TCP,
 // strictly validating NetworkID, KindNode certificate profile, and registered NodeID + IdentityRef.
+// Incoming TLS handshakes run concurrently so stalled/filtered TCP connections cannot head-of-line
+// block healthy Raft peers in Accept().
 type MTLSStreamLayer struct {
 	listener  net.Listener
 	advertise net.Addr
 	provider  RaftTLSProvider
+	dialFn    func(addr string, timeout time.Duration) (net.Conn, error)
+
+	acceptCh  chan raftAcceptResult
+	closeCh   chan struct{}
+	closeOnce sync.Once
 }
 
 func NewMTLSStreamLayer(listenAddr, advertiseAddr string, provider RaftTLSProvider) (*MTLSStreamLayer, error) {
+	return NewMTLSStreamLayerWithDialer(listenAddr, advertiseAddr, provider, nil)
+}
+
+func NewMTLSStreamLayerWithDialer(
+	listenAddr, advertiseAddr string,
+	provider RaftTLSProvider,
+	dialFn func(addr string, timeout time.Duration) (net.Conn, error),
+) (*MTLSStreamLayer, error) {
 	if listenAddr == "" {
 		return nil, errors.New("raft listen address is required")
 	}
@@ -53,11 +76,16 @@ func NewMTLSStreamLayer(listenAddr, advertiseAddr string, provider RaftTLSProvid
 		}
 		adv = resolved
 	}
-	return &MTLSStreamLayer{
+	l := &MTLSStreamLayer{
 		listener:  ln,
 		advertise: adv,
 		provider:  provider,
-	}, nil
+		dialFn:    dialFn,
+		acceptCh:  make(chan raftAcceptResult, maxConcurrentRaftHandshakes),
+		closeCh:   make(chan struct{}),
+	}
+	go l.acceptLoop()
+	return l, nil
 }
 
 func (l *MTLSStreamLayer) Addr() net.Addr {
@@ -65,7 +93,22 @@ func (l *MTLSStreamLayer) Addr() net.Addr {
 }
 
 func (l *MTLSStreamLayer) Close() error {
-	return l.listener.Close()
+	var err error
+	l.closeOnce.Do(func() {
+		close(l.closeCh)
+		err = l.listener.Close()
+		for {
+			select {
+			case res := <-l.acceptCh:
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+			default:
+				return
+			}
+		}
+	})
+	return err
 }
 
 func (l *MTLSStreamLayer) verifyPeer(rawCerts [][]byte) error {
@@ -147,25 +190,72 @@ func (l *MTLSStreamLayer) clientTLSConfig() (*tls.Config, error) {
 	}, nil
 }
 
-func (l *MTLSStreamLayer) Accept() (net.Conn, error) {
+func (l *MTLSStreamLayer) acceptLoop() {
+	sem := make(chan struct{}, maxConcurrentRaftHandshakes)
 	for {
 		rawConn, err := l.listener.Accept()
 		if err != nil {
-			return nil, err
+			select {
+			case <-l.closeCh:
+				return
+			default:
+			}
+			select {
+			case l.acceptCh <- raftAcceptResult{err: err}:
+			case <-l.closeCh:
+			}
+			return
 		}
-		cfg, err := l.serverTLSConfig()
-		if err != nil {
+
+		// Drop excess concurrent handshakes immediately if all slots are occupied by stalled sockets.
+		select {
+		case sem <- struct{}{}:
+		default:
 			_ = rawConn.Close()
 			continue
 		}
-		tlsConn := tls.Server(rawConn, cfg)
-		_ = tlsConn.SetDeadline(time.Now().Add(5 * time.Second))
-		if err := tlsConn.Handshake(); err != nil {
-			_ = tlsConn.Close()
-			continue
-		}
-		_ = tlsConn.SetDeadline(time.Time{})
-		return tlsConn, nil
+
+		go func(c net.Conn) {
+			defer func() { <-sem }()
+			cfg, err := l.serverTLSConfig()
+			if err != nil {
+				_ = c.Close()
+				return
+			}
+			tlsConn := tls.Server(c, cfg)
+			_ = tlsConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+			hsDone := make(chan struct{})
+			go func() {
+				select {
+				case <-l.closeCh:
+					_ = c.Close()
+				case <-hsDone:
+				}
+			}()
+			err = tlsConn.Handshake()
+			close(hsDone)
+			if err != nil {
+				_ = tlsConn.Close()
+				return
+			}
+			_ = tlsConn.SetDeadline(time.Time{})
+
+			select {
+			case <-l.closeCh:
+				_ = tlsConn.Close()
+			case l.acceptCh <- raftAcceptResult{conn: tlsConn}:
+			}
+		}(rawConn)
+	}
+}
+
+func (l *MTLSStreamLayer) Accept() (net.Conn, error) {
+	select {
+	case <-l.closeCh:
+		return nil, net.ErrClosed
+	case res := <-l.acceptCh:
+		return res.conn, res.err
 	}
 }
 
@@ -177,8 +267,13 @@ func (l *MTLSStreamLayer) Dial(address raft.ServerAddress, timeout time.Duration
 	if err != nil {
 		return nil, err
 	}
-	d := &net.Dialer{Timeout: timeout}
-	rawConn, err := d.Dial("tcp", string(address))
+	var rawConn net.Conn
+	if l.dialFn != nil {
+		rawConn, err = l.dialFn(string(address), timeout)
+	} else {
+		d := &net.Dialer{Timeout: timeout}
+		rawConn, err = d.Dial("tcp", string(address))
+	}
 	if err != nil {
 		return nil, err
 	}

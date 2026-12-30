@@ -387,6 +387,19 @@ func (c *Core) resetConnIf(target *grpc.ClientConn) {
 	c.ccMu.Unlock()
 }
 
+func (c *Core) reloadCachedProfile() {
+	updated, err := control.LoadClientProfile(c.opts.ConfigDir)
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.prof = updated
+	if c.opts.EndpointOverride == "" && updated.Endpoint != "" && isAllowedRemoteEndpoint(updated.Endpoint, c.localCfg.AllowedRemoteEntries) {
+		c.endpoint = updated.Endpoint
+	}
+	c.mu.Unlock()
+}
+
 func (c *Core) refreshRemoteState(ctx context.Context) error {
 	cc, err := c.getConn()
 	if err != nil {
@@ -467,7 +480,9 @@ func (c *Core) refreshRemoteState(ctx context.Context) error {
 	c.observations = append([]*pb.LinkObservation(nil), gResp.GetObservations()...)
 	c.mu.Unlock()
 
-	control.SyncProfileEndpoints(c.opts.ConfigDir, gResp.GetNodes())
+	if control.SyncProfileEndpoints(c.opts.ConfigDir, gResp.GetNodes()) {
+		c.reloadCachedProfile()
+	}
 
 	for _, cancelFn := range purgeCancels {
 		cancelFn()
@@ -574,7 +589,12 @@ func (c *Core) applyWatchEvent(ev *pb.WatchChangesEvent) {
 			for _, n := range ev.GetNodes() {
 				c.nodes[n.GetNodeId()] = n
 			}
-			go control.SyncProfileEndpoints(c.opts.ConfigDir, ev.GetNodes())
+			nodesCopy := append([]*pb.Node(nil), ev.GetNodes()...)
+			go func() {
+				if control.SyncProfileEndpoints(c.opts.ConfigDir, nodesCopy) {
+					c.reloadCachedProfile()
+				}
+			}()
 		}
 		c.observations = append([]*pb.LinkObservation(nil), ev.GetObservations()...)
 	} else {

@@ -1139,3 +1139,63 @@ func TestDeleteRevokedDeviceAndReconnectKeyRotation(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncProfileEndpoints_PrunesRemovedNodesAndPromotesPrimary(t *testing.T) {
+	clientDir := t.TempDir()
+	initial := ClientProfile{
+		NetworkID: "prune-net",
+		UserID:    "alice",
+		DeviceID:  "desktop-1",
+		Endpoint:  "192.0.2.10:27443",
+		Endpoints: []string{
+			"192.0.2.10:27443",
+			"192.0.2.11:7443",
+			"198.51.100.10:27443",
+		},
+	}
+	if err := writeJSONAtomic(filepath.Join(clientDir, "profile.json"), initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	RememberReachableEndpoint("prune-net", "203.0.113.10:27443")
+
+	// Node at 192.0.2.10/11 was removed; remaining active controllers are relay-a (198.51.100.10) and exit-a (203.0.113.10).
+	liveNodes := []*pb.Node{
+		{
+			NodeId:       "relay-a",
+			Enabled:      true,
+			Endpoints:    []string{"198.51.100.10:27443", "198.51.100.10:7443"},
+			Capabilities: &pb.NodeCapabilities{Controller: true, Relay: true},
+		},
+		{
+			NodeId:       "exit-a",
+			Enabled:      true,
+			Endpoints:    []string{"203.0.113.10:27443"},
+			Capabilities: &pb.NodeCapabilities{Controller: true, Exit: true},
+		},
+	}
+
+	if !SyncProfileEndpoints(clientDir, liveNodes) {
+		t.Fatal("expected SyncProfileEndpoints to report profile update")
+	}
+
+	updated, err := LoadClientProfile(clientDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Endpoint != "203.0.113.10:27443" {
+		t.Fatalf("expected primary Endpoint promoted to cached live node 203.0.113.10:27443, got %q", updated.Endpoint)
+	}
+	for _, ep := range updated.Endpoints {
+		if ep == "192.0.2.10:27443" || ep == "192.0.2.11:7443" {
+			t.Fatalf("removed node endpoint %q was not pruned from %v", ep, updated.Endpoints)
+		}
+	}
+	if len(updated.Endpoints) != 3 {
+		t.Fatalf("expected 3 active endpoints, got %v", updated.Endpoints)
+	}
+
+	// Second call with identical active controllers must be a no-op.
+	if SyncProfileEndpoints(clientDir, liveNodes) {
+		t.Fatal("expected second SyncProfileEndpoints call with unchanged nodes to return false")
+	}
+}

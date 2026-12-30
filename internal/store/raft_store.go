@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -55,6 +56,7 @@ type ClusterStore interface {
 	PromoteVoter(ctx context.Context, nodeID, raftAddr string) error
 	RemoveServer(ctx context.Context, nodeID string) error
 	LeadershipTransfer() error
+	LeadershipTransferToServer(ctx context.Context, nodeID, raftAddr string) error
 }
 
 // RaftOptions configures a durable HashiCorp Raft-backed Store.
@@ -67,6 +69,7 @@ type RaftOptions struct {
 	BootstrapCluster bool
 	InitialSnapshot  []byte // optional verified snapshot restored into brand-new cluster (M10 T19)
 	TLSProvider      RaftTLSProvider
+	DialFunc         func(addr string, timeout time.Duration) (net.Conn, error)
 
 	HeartbeatTimeout   time.Duration
 	ElectionTimeout    time.Duration
@@ -162,7 +165,7 @@ func OpenRaftStore(opts RaftOptions) (*RaftStore, error) {
 	if advAddr == "" {
 		advAddr = opts.ListenAddr
 	}
-	layer, err := NewMTLSStreamLayer(opts.ListenAddr, advAddr, opts.TLSProvider)
+	layer, err := NewMTLSStreamLayerWithDialer(opts.ListenAddr, advAddr, opts.TLSProvider, opts.DialFunc)
 	if err != nil {
 		_ = boltStore.Close()
 		return nil, err
@@ -467,6 +470,14 @@ func (s *RaftStore) LeadershipTransfer() error {
 		return ErrNotLeader
 	}
 	return s.raft.LeadershipTransfer().Error()
+}
+
+func (s *RaftStore) LeadershipTransferToServer(ctx context.Context, nodeID, raftAddr string) error {
+	if !s.IsLeader() {
+		return ErrNotLeader
+	}
+	f := s.raft.LeadershipTransferToServer(raft.ServerID(nodeID), raft.ServerAddress(raftAddr))
+	return waitFuture(ctx, f)
 }
 
 func waitFuture(ctx context.Context, f raft.Future) error {

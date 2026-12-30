@@ -186,7 +186,11 @@ func (s *Server) dialNodeMTLS(endpoint string, extraOpts ...grpc.DialOption) (*g
 			return nil
 		},
 	}
-	opts := append([]grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}, extraOpts...)
+	baseOpts := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}
+	if s.nodeTCPDial != nil {
+		baseOpts = append(baseOpts, grpc.WithContextDialer(s.nodeTCPDial))
+	}
+	opts := append(baseOpts, extraOpts...)
 	return grpc.NewClient(endpoint, opts...)
 }
 
@@ -752,6 +756,211 @@ func ReadPendingNodeJoin(dataDir string) (*PendingNodeJoin, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// selectBetterLeaderCandidate inspects fresh ChannelControl observations among current Raft voters
+// and returns (targetNodeID, targetRaftAddr, selfScore, targetScore) when another voting member
+// has strictly wider direct control-plane reachability across the voting set than this leader.
+//
+// In partial-mesh WANs (for example, relay-a <-> relay-b <-> exit-a where direct TLS between
+// relay-a and exit-a is filtered), an edge leader (relay-a or exit-a) can maintain a 2/3 quorum
+// with relay-b while leaving the opposite edge voter isolated without Raft heartbeats.
+// Handing Raft leadership to the hub voter (relay-b, reaching 2/2 peers vs 1/2) restores full
+// 3/3 replication and eliminates isolated-candidate election churn.
+func (s *Server) selectBetterLeaderCandidate(
+	st state.State,
+	info store.ClusterInfo,
+	obsList []model.LinkObservation,
+) (targetID, targetRaftAddr string, selfScore, bestScore int) {
+	if len(info.Voters) < 3 {
+		return "", "", 0, 0
+	}
+	selfID := s.meta.NodeID
+	voterAddr := make(map[string]string, len(info.Voters))
+	for _, v := range info.Voters {
+		if v.NodeID != "" {
+			voterAddr[v.NodeID] = v.RaftAddr
+		}
+	}
+	if _, isVoter := voterAddr[selfID]; !isVoter {
+		return "", "", 0, 0
+	}
+
+	edge := make(map[string]map[string]model.ObservationResult, len(voterAddr))
+	for _, o := range obsList {
+		if o.Channel != model.ChannelControl || o.Source == o.Destination {
+			continue
+		}
+		if _, okSrc := voterAddr[o.Source]; !okSrc {
+			continue
+		}
+		if _, okDst := voterAddr[o.Destination]; !okDst {
+			continue
+		}
+		row := edge[o.Source]
+		if row == nil {
+			row = make(map[string]model.ObservationResult, len(voterAddr))
+			edge[o.Source] = row
+		}
+		prev := row[o.Destination]
+		if o.Result == model.ObsAvailable ||
+			(o.Result == model.ObsUnreachable && prev != model.ObsAvailable) {
+			row[o.Destination] = o.Result
+		}
+	}
+
+	scoreOf := func(u string) int {
+		row := edge[u]
+		n := 0
+		for v := range voterAddr {
+			if v != u && row[v] == model.ObsAvailable {
+				n++
+			}
+		}
+		return n
+	}
+
+	selfScore = scoreOf(selfID)
+	if selfScore >= len(voterAddr)-1 {
+		return "", "", selfScore, selfScore
+	}
+
+	bestScore = selfScore
+	for candID, candAddr := range voterAddr {
+		if candID == selfID || candAddr == "" {
+			continue
+		}
+		if _, exists := st.Nodes[candID]; !exists {
+			continue
+		}
+		// Require confirmed bidirectional control reachability between current leader and candidate.
+		if edge[selfID][candID] != model.ObsAvailable || edge[candID][selfID] != model.ObsAvailable {
+			continue
+		}
+		candScore := scoreOf(candID)
+		if candScore <= selfScore {
+			continue
+		}
+		// Require at least one voter explicitly confirmed unreachable from self that candidate reaches.
+		coversBlockedPeer := false
+		for w := range voterAddr {
+			if w == selfID || w == candID {
+				continue
+			}
+			if edge[selfID][w] == model.ObsUnreachable && edge[candID][w] == model.ObsAvailable {
+				coversBlockedPeer = true
+				break
+			}
+		}
+		if !coversBlockedPeer {
+			continue
+		}
+		if candScore > bestScore || (candScore == bestScore && (targetID == "" || candID < targetID)) {
+			bestScore = candScore
+			targetID = candID
+			targetRaftAddr = candAddr
+		}
+	}
+	return targetID, targetRaftAddr, selfScore, bestScore
+}
+
+// leaderConnectivityLoop periodically checks whether another Raft voter has strictly better direct
+// connectivity across the voting set than the current leader and transfers leadership after
+// sustained confirmation across at least 1.5 probe intervals (preventing false transfers when a
+// peer simply goes offline before neighbors refresh their observations).
+func (s *Server) leaderConnectivityLoop(ctx context.Context) {
+	cs, ok := s.clusterStore()
+	if !ok || s.topoStore == nil || s.topoSched == nil {
+		return
+	}
+
+	probeInterval := 8 * time.Second
+	if iv := s.topoSched.Interval(); iv > 0 {
+		probeInterval = iv
+	}
+	evalInterval := probeInterval / 2
+	if evalInterval < 50*time.Millisecond {
+		evalInterval = 50 * time.Millisecond
+	}
+	if evalInterval > 4*time.Second {
+		evalInterval = 4 * time.Second
+	}
+	holdDuration := probeInterval + probeInterval/2
+	cooldownDuration := 2 * probeInterval
+
+	ticker := time.NewTicker(evalInterval)
+	defer ticker.Stop()
+
+	var pendingTarget string
+	var pendingSince time.Time
+	var cooldownUntil time.Time
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !s.topoSched.Enabled() || !cs.IsLeader() {
+				pendingTarget = ""
+				pendingSince = time.Time{}
+				continue
+			}
+			now := time.Now()
+			if now.Before(cooldownUntil) {
+				continue
+			}
+
+			info := cs.ClusterInfo()
+			if len(info.Voters) < 3 {
+				pendingTarget = ""
+				pendingSince = time.Time{}
+				continue
+			}
+			st := s.store.State()
+			obsList, _ := s.topoStore.Snapshot("", st.Nodes)
+			targetID, targetAddr, selfScore, targetScore := s.selectBetterLeaderCandidate(st, info, obsList)
+			if targetID == "" {
+				pendingTarget = ""
+				pendingSince = time.Time{}
+				continue
+			}
+			if targetID != pendingTarget {
+				pendingTarget = targetID
+				pendingSince = now
+				continue
+			}
+			if now.Sub(pendingSince) < holdDuration {
+				continue
+			}
+
+			tCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := cs.LeadershipTransferToServer(tCtx, targetID, targetAddr)
+			cancel()
+
+			pendingTarget = ""
+			pendingSince = time.Time{}
+			cooldownUntil = time.Now().Add(cooldownDuration)
+
+			if err != nil {
+				s.logger.Warn("Raft leadership transfer to better-connected voter failed",
+					"from", s.meta.NodeID,
+					"to", targetID,
+					"self_reachable_voters", selfScore,
+					"target_reachable_voters", targetScore,
+					"total_voters", len(info.Voters),
+					"err", err,
+				)
+			} else {
+				s.logger.Info("transferred Raft leadership to better-connected voter",
+					"from", s.meta.NodeID,
+					"to", targetID,
+					"self_reachable_voters", selfScore,
+					"target_reachable_voters", targetScore,
+					"total_voters", len(info.Voters),
+				)
+			}
+		}
+	}
 }
 
 // Ensure net is used cleanly.

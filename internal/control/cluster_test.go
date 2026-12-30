@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "wiretire/api/v1"
+	"wiretire/internal/model"
 	"wiretire/internal/pki"
+	"wiretire/internal/state"
+	"wiretire/internal/store"
 )
 
 func reserveFreeAddr(t *testing.T) string {
@@ -840,5 +844,307 @@ func TestMultiNodeFailoverInviteAndControlPlane(t *testing.T) {
 		User:   &pb.User{UserId: "guest-1", Role: pb.UserRole_USER_ROLE_USER, Enabled: true},
 	}); err != nil {
 		t.Fatalf("UpsertUser (write via follower LeaderChannel after primary node blackhole) failed: %v", err)
+	}
+}
+
+func TestSelectBetterLeaderCandidate_ScoringAndGuards(t *testing.T) {
+	srv := &Server{meta: NodeMeta{NodeID: "relay-a"}}
+	st := state.State{
+		Nodes: map[string]model.Node{
+			"relay-a": {NodeID: "relay-a", Enabled: true},
+			"relay-b": {NodeID: "relay-b", Enabled: true},
+			"exit-a":  {NodeID: "exit-a", Enabled: true},
+		},
+	}
+	info := store.ClusterInfo{
+		NodeID:    "relay-a",
+		RaftState: "Leader",
+		LeaderID:  "relay-a",
+		Voters: []store.RaftMember{
+			{NodeID: "relay-a", RaftAddr: "192.0.2.1:7444", Voter: true},
+			{NodeID: "relay-b", RaftAddr: "198.51.100.1:7444", Voter: true},
+			{NodeID: "exit-a", RaftAddr: "203.0.113.1:7444", Voter: true},
+		},
+	}
+	ctrlObs := func(src, dst string, res model.ObservationResult) model.LinkObservation {
+		return model.LinkObservation{
+			Source:      src,
+			Destination: dst,
+			Channel:     model.ChannelControl,
+			Result:      res,
+		}
+	}
+
+	// 1. Full 3/3 mesh: leader already reaches every voter -> no transfer.
+	if target, _, _, _ := srv.selectBetterLeaderCandidate(st, info, []model.LinkObservation{
+		ctrlObs("relay-a", "relay-b", model.ObsAvailable),
+		ctrlObs("relay-a", "exit-a", model.ObsAvailable),
+		ctrlObs("relay-b", "relay-a", model.ObsAvailable),
+		ctrlObs("relay-b", "exit-a", model.ObsAvailable),
+	}); target != "" {
+		t.Fatalf("expected no transfer in full mesh, got %q", target)
+	}
+
+	// 2. Startup / unknown edge (relay-a has not probed exit-a yet): wait until ObsUnreachable is confirmed.
+	if target, _, _, _ := srv.selectBetterLeaderCandidate(st, info, []model.LinkObservation{
+		ctrlObs("relay-a", "relay-b", model.ObsAvailable),
+		ctrlObs("relay-b", "relay-a", model.ObsAvailable),
+		ctrlObs("relay-b", "exit-a", model.ObsAvailable),
+	}); target != "" {
+		t.Fatalf("expected no transfer while self->exit-a is still unknown, got %q", target)
+	}
+
+	// 3. Partial mesh: relay-a <-> exit-a is ObsUnreachable, while hub relay-b reaches both -> transfer to relay-b.
+	target, addr, selfScore, bestScore := srv.selectBetterLeaderCandidate(st, info, []model.LinkObservation{
+		ctrlObs("relay-a", "relay-b", model.ObsAvailable),
+		ctrlObs("relay-a", "exit-a", model.ObsUnreachable),
+		ctrlObs("relay-b", "relay-a", model.ObsAvailable),
+		ctrlObs("relay-b", "exit-a", model.ObsAvailable),
+	})
+	if target != "relay-b" || addr != "198.51.100.1:7444" || selfScore != 1 || bestScore != 2 {
+		t.Fatalf("expected target=relay-b (198.51.100.1:7444) scores 1->2, got target=%q addr=%q scores=%d->%d",
+			target, addr, selfScore, bestScore)
+	}
+
+	// 4. Genuine node outage: exit-a is unreachable from BOTH relay-a and relay-b -> equal scores (1 == 1), no transfer.
+	if target, _, _, _ := srv.selectBetterLeaderCandidate(st, info, []model.LinkObservation{
+		ctrlObs("relay-a", "relay-b", model.ObsAvailable),
+		ctrlObs("relay-a", "exit-a", model.ObsUnreachable),
+		ctrlObs("relay-b", "relay-a", model.ObsAvailable),
+		ctrlObs("relay-b", "exit-a", model.ObsUnreachable),
+	}); target != "" {
+		t.Fatalf("expected no transfer when peer is down for all voters, got %q", target)
+	}
+}
+
+func TestPartialMeshAutoTransfersRaftLeadershipToHubVoter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Pre-allocate all control and Raft addresses so transport hooks can filter relay-a <-> exit-a dynamically.
+	aCtrl, aRaft := reserveFreeAddr(t), reserveFreeAddr(t)
+	bCtrl, bRaft := reserveFreeAddr(t), reserveFreeAddr(t)
+	cCtrl, cRaft := reserveFreeAddr(t), reserveFreeAddr(t)
+
+	var blockEdgeToEdge atomic.Bool
+	isBlocked := func(srcID, dstAddr string) bool {
+		if !blockEdgeToEdge.Load() {
+			return false
+		}
+		if srcID == "relay-a" && (dstAddr == cCtrl || dstAddr == cRaft) {
+			return true
+		}
+		if srcID == "exit-a" && (dstAddr == aCtrl || dstAddr == aRaft) {
+			return true
+		}
+		return false
+	}
+	makeRaftDial := func(srcID string) func(string, time.Duration) (net.Conn, error) {
+		return func(addr string, timeout time.Duration) (net.Conn, error) {
+			if isBlocked(srcID, addr) {
+				return nil, fmt.Errorf("simulated WAN TLS block %s -> %s", srcID, addr)
+			}
+			d := &net.Dialer{Timeout: timeout}
+			return d.Dial("tcp", addr)
+		}
+	}
+	makeNodeDial := func(srcID string) func(context.Context, string) (net.Conn, error) {
+		return func(dctx context.Context, addr string) (net.Conn, error) {
+			if isBlocked(srcID, addr) {
+				return nil, fmt.Errorf("simulated WAN TLS block %s -> %s", srcID, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(dctx, "tcp", addr)
+		}
+	}
+
+	// 1. Bootstrap relay-a as initial Raft leader with fast topology probing enabled.
+	dirA := t.TempDir()
+	initRes, err := InitServer(InitOptions{
+		DataDir:   dirA,
+		NetworkID: "partial-mesh-net",
+		NodeID:    "relay-a",
+		Label:     "relay-a",
+		Endpoints: []string{aCtrl},
+		RaftAddr:  aRaft,
+	})
+	if err != nil {
+		t.Fatalf("InitServer(relay-a): %v", err)
+	}
+	srvA, err := NewServer(ServerOptions{
+		DataDir:            dirA,
+		RaftListenAddr:     aRaft,
+		RaftAdvertiseAddr:  aRaft,
+		HeartbeatTimeout:   150 * time.Millisecond,
+		ElectionTimeout:    150 * time.Millisecond,
+		LeaderLeaseTimeout: 100 * time.Millisecond,
+		EnableMonitoring:   true,
+		ProbeInterval:      160 * time.Millisecond,
+		ProbeTTL:           2 * time.Second,
+		ProbeMinGap:        40 * time.Millisecond,
+		RaftDial:           makeRaftDial("relay-a"),
+		NodeTCPDial:        makeNodeDial("relay-a"),
+	})
+	if err != nil {
+		t.Fatalf("NewServer(relay-a): %v", err)
+	}
+	if _, err := srvA.Start(aCtrl); err != nil {
+		_ = srvA.Stop()
+		t.Fatalf("Start(relay-a): %v", err)
+	}
+	t.Cleanup(func() { _ = srvA.Stop() })
+
+	ownerDir := t.TempDir()
+	if _, err := BootstrapOwnerFlow(ctx, BootstrapFlowOptions{
+		ClientDir:     ownerDir,
+		Bundle:        initRes.BootstrapBundle,
+		OwnerUserID:   "owner",
+		DeviceID:      "desktop-1",
+		NodeEndpoints: []string{aCtrl},
+	}); err != nil {
+		t.Fatalf("BootstrapOwnerFlow: %v", err)
+	}
+
+	joinWithHooks := func(nodeID, ctrlAddr, raftAddr string) *Server {
+		cc, prof, derr := DialClientDirEndpoint(ownerDir, aCtrl, nil)
+		if derr != nil {
+			t.Fatalf("Dial(relay-a): %v", derr)
+		}
+		defer cc.Close()
+		fp, _ := srvA.ServerCertFingerprint()
+		reqID, _ := pki.GenerateRandomID("inv")
+		invResp, ierr := pb.NewEnrollmentServiceClient(cc).CreateInvite(ctx, &pb.CreateInviteRequest{
+			Header:     &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: reqID},
+			InviteKind: "node",
+			TtlNs:      int64(5 * time.Minute),
+		})
+		if ierr != nil {
+			t.Fatalf("CreateInvite(%s): %v", nodeID, ierr)
+		}
+		inv := pki.InviteBundle{
+			Version:           1,
+			NetworkID:         prof.NetworkID,
+			InviteID:          invResp.GetInviteId(),
+			InviteToken:       invResp.GetInviteToken(),
+			Kind:              "node",
+			Endpoint:          aCtrl,
+			ServerFingerprint: fp,
+			ExpiresAt:         time.Unix(0, invResp.GetExpiresAtUnixNs()).UTC(),
+		}
+		dir := t.TempDir()
+		pend, _, perr := PrepareNodeJoin(ctx, NodeJoinPrepareOptions{
+			DataDir:      dir,
+			JoinEndpoint: aCtrl,
+			NodeID:       nodeID,
+			Label:        nodeID,
+			Endpoints:    []string{ctrlAddr},
+			RaftAddr:     raftAddr,
+			Invite:       inv,
+		})
+		if perr != nil || pend == nil {
+			t.Fatalf("PrepareNodeJoin(%s): %v", nodeID, perr)
+		}
+		if aerr := ApproveEnrollmentFlow(ctx, ownerDir, pend.EnrollmentID, pend.PublicKeyFingerprint, 0, nil); aerr != nil {
+			t.Fatalf("ApproveEnrollmentFlow(%s): %v", nodeID, aerr)
+		}
+		if _, done, werr := PrepareNodeJoin(ctx, NodeJoinPrepareOptions{
+			DataDir:         dir,
+			JoinEndpoint:    aCtrl,
+			NodeID:          nodeID,
+			Label:           nodeID,
+			Endpoints:       []string{ctrlAddr},
+			RaftAddr:        raftAddr,
+			Invite:          inv,
+			WaitForApproval: true,
+			ApprovalTimeout: 5 * time.Second,
+		}); werr != nil || !done {
+			t.Fatalf("PrepareNodeJoin wait(%s): done=%v err=%v", nodeID, done, werr)
+		}
+		srv, nerr := NewServer(ServerOptions{
+			DataDir:            dir,
+			RaftListenAddr:     raftAddr,
+			RaftAdvertiseAddr:  raftAddr,
+			HeartbeatTimeout:   150 * time.Millisecond,
+			ElectionTimeout:    150 * time.Millisecond,
+			LeaderLeaseTimeout: 100 * time.Millisecond,
+			EnableMonitoring:   true,
+			ProbeInterval:      160 * time.Millisecond,
+			ProbeTTL:           2 * time.Second,
+			ProbeMinGap:        40 * time.Millisecond,
+			RaftDial:           makeRaftDial(nodeID),
+			NodeTCPDial:        makeNodeDial(nodeID),
+		})
+		if nerr != nil {
+			t.Fatalf("NewServer(%s): %v", nodeID, nerr)
+		}
+		if _, serr := srv.Start(ctrlAddr); serr != nil {
+			_ = srv.Stop()
+			t.Fatalf("Start(%s): %v", nodeID, serr)
+		}
+		t.Cleanup(func() { _ = srv.Stop() })
+		if _, jerr := srv.CompleteRaftJoin(ctx, aCtrl); jerr != nil {
+			t.Fatalf("CompleteRaftJoin(%s): %v", nodeID, jerr)
+		}
+		return srv
+	}
+
+	srvB := joinWithHooks("relay-b", bCtrl, bRaft)
+	srvC := joinWithHooks("exit-a", cCtrl, cRaft)
+
+	csA, _ := srvA.clusterStore()
+	csB, _ := srvB.clusterStore()
+	csC, _ := srvC.clusterStore()
+	if !csA.IsLeader() {
+		t.Fatalf("expected relay-a to start as Raft leader before partial-mesh block, got leader=%s", csA.ClusterInfo().LeaderID)
+	}
+
+	// 2. Activate partial-mesh WAN block between edge voters relay-a and exit-a (hub relay-b reaches both!).
+	blockEdgeToEdge.Store(true)
+
+	// 3. Verify leadership automatically transfers to hub voter relay-b and ALL 3 nodes converge with quorum!
+	deadline := time.Now().Add(8 * time.Second)
+	converged := false
+	for time.Now().Before(deadline) {
+		infoA := csA.ClusterInfo()
+		infoB := csB.ClusterInfo()
+		infoC := csC.ClusterInfo()
+		if csB.IsLeader() &&
+			infoA.LeaderID == "relay-b" && infoA.RaftState == "Follower" &&
+			infoC.LeaderID == "relay-b" && infoC.RaftState == "Follower" &&
+			infoB.HasQuorum {
+			converged = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !converged {
+		t.Fatalf("cluster did not converge on hub leader relay-b: A=%+v B=%+v C=%+v",
+			csA.ClusterInfo(), csB.ClusterInfo(), csC.ClusterInfo())
+	}
+
+	// 4. Verify writes replicate across ALL 3 nodes (including previously isolated exit-a!) and leadership stays on relay-b.
+	ccB, prof, err := DialClientDirEndpoint(ownerDir, bCtrl, nil)
+	if err != nil {
+		t.Fatalf("Dial(relay-b): %v", err)
+	}
+	defer ccB.Close()
+	uResp, err := pb.NewUsersServiceClient(ccB).UpsertUser(ctx, &pb.UpsertUserRequest{
+		Header: &pb.WriteHeader{NetworkId: prof.NetworkID, RequestId: "partial-mesh-write-1"},
+		User:   &pb.User{UserId: "hub-replicated-user", Role: pb.UserRole_USER_ROLE_USER, Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("UpsertUser on hub leader relay-b: %v", err)
+	}
+	commitRev := uResp.GetAck().GetCommittedRevision()
+	if err := srvA.WaitUntilSynced(ctx, commitRev); err != nil {
+		t.Fatalf("relay-a did not sync rev %d: %v", commitRev, err)
+	}
+	if err := srvC.WaitUntilSynced(ctx, commitRev); err != nil {
+		t.Fatalf("exit-a did not sync rev %d under hub leader relay-b: %v", commitRev, err)
+	}
+
+	time.Sleep(450 * time.Millisecond)
+	if !csB.IsLeader() || csC.ClusterInfo().RaftState != "Follower" {
+		t.Fatalf("hub leader relay-b did not remain stable: B=%+v C=%+v", csB.ClusterInfo(), csC.ClusterInfo())
 	}
 }

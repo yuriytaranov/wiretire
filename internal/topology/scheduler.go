@@ -133,11 +133,12 @@ func NewScheduler(cfg SchedulerConfig, st *Store, prober Prober) *Scheduler {
 	return sc
 }
 
-func (s *Scheduler) Epoch() uint64     { return s.cfg.Epoch }
-func (s *Scheduler) NextSeq() uint64   { return s.seq.Add(1) }
-func (s *Scheduler) Enabled() bool     { return s.enabled.Load() }
-func (s *Scheduler) SetEnabled(v bool) { s.enabled.Store(v) }
-func (s *Scheduler) TTL() time.Duration { return s.cfg.TTL }
+func (s *Scheduler) Epoch() uint64           { return s.cfg.Epoch }
+func (s *Scheduler) NextSeq() uint64         { return s.seq.Add(1) }
+func (s *Scheduler) Enabled() bool           { return s.enabled.Load() }
+func (s *Scheduler) SetEnabled(v bool)       { s.enabled.Store(v) }
+func (s *Scheduler) Interval() time.Duration { return s.cfg.Interval }
+func (s *Scheduler) TTL() time.Duration      { return s.cfg.TTL }
 
 func (s *Scheduler) Metrics() Metrics {
 	return Metrics{
@@ -357,9 +358,28 @@ func (s *Scheduler) probeTarget(ctx context.Context, tgt ProbeTarget, onDemand b
 		s.store.Upsert(obs)
 	}
 	if s.prober != nil {
-		pb := s.prober.PublishObservation(ctx, obs)
-		s.pubBytes.Add(pb)
-		s.obsPub.Add(1)
+		select {
+		case <-s.stopCh:
+		default:
+			pubTimeout := 2 * time.Second
+			if s.cfg.Interval > 0 && s.cfg.Interval < pubTimeout {
+				pubTimeout = s.cfg.Interval
+			}
+			pubCtx, pubCancel := context.WithTimeout(context.Background(), pubTimeout)
+			donePub := make(chan struct{})
+			go func() {
+				select {
+				case <-s.stopCh:
+					pubCancel()
+				case <-donePub:
+				}
+			}()
+			pb := s.prober.PublishObservation(pubCtx, obs)
+			close(donePub)
+			pubCancel()
+			s.pubBytes.Add(pb)
+			s.obsPub.Add(1)
+		}
 	}
 	call.obs = obs
 	_ = onDemand

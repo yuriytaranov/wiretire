@@ -61,6 +61,10 @@ type ServerOptions struct {
 	ProbeMinGap      time.Duration
 	ProbeBindIP      string
 	ProbeBindPort    uint16
+
+	// Optional transport dial hooks for simulating partial-mesh WAN filters in cluster tests.
+	RaftDial    func(addr string, timeout time.Duration) (net.Conn, error)
+	NodeTCPDial func(ctx context.Context, addr string) (net.Conn, error)
 }
 
 // DiagnosticsSnapshot holds non-sensitive runtime and certificate metadata for operators.
@@ -124,8 +128,9 @@ type Server struct {
 	grpcServer  *grpc.Server
 	listener    net.Listener
 
-	// Optional test hook for simulating blocked direct node->leader TCP links on asymmetric WANs.
+	// Optional test hooks for simulating blocked direct node-to-node TCP links on partial-mesh WANs.
 	leaderTCPDial func(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error)
+	nodeTCPDial   func(ctx context.Context, addr string) (net.Conn, error)
 }
 
 // NewServer loads an initialized server directory and configures dynamic bootstrap/mTLS gRPC serving.
@@ -198,6 +203,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		probeLis:     ownProbeLis,
 		probeBindIP:  opts.ProbeBindIP,
 		topoStore:    topoStore,
+		nodeTCPDial:  opts.NodeTCPDial,
 	}
 	s.topoSched = topology.NewScheduler(topology.SchedulerConfig{
 		LocalNodeID: meta.NodeID,
@@ -236,6 +242,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			BootstrapCluster:   meta.BootstrapCluster,
 			InitialSnapshot:    initSnap,
 			TLSProvider:        &raftTLSAdapter{srv: s},
+			DialFunc:           opts.RaftDial,
 			HeartbeatTimeout:   opts.HeartbeatTimeout,
 			ElectionTimeout:    opts.ElectionTimeout,
 			LeaderLeaseTimeout: opts.LeaderLeaseTimeout,
@@ -436,6 +443,7 @@ func (s *Server) Start(listenAddr string) (string, error) {
 	}
 	go s.activeTrafficWatchLoop(s.watchCtx)
 	go s.syncSelfNodeConfigLoop(s.watchCtx)
+	go s.leaderConnectivityLoop(s.watchCtx)
 	return lis.Addr().String(), nil
 }
 

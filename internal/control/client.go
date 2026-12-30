@@ -679,8 +679,9 @@ func CollectInviteNodeEndpoints(ctx context.Context, cc *grpc.ClientConn, chosen
 	return out
 }
 
-// SyncProfileEndpoints merges all enabled controller node endpoints into <clientDir>/profile.json
-// so the client automatically knows every cluster entry node if its initial node later goes offline.
+// SyncProfileEndpoints reconciles <clientDir>/profile.json against the authoritative list of
+// enabled controller nodes, adding newly joined controllers and pruning endpoints of removed
+// or disabled nodes so clients do not retain stale bypass routes or dial decommissioned IPs.
 func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {
 	if strings.TrimSpace(clientDir) == "" || len(nodes) == 0 {
 		return false
@@ -689,16 +690,9 @@ func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {
 	if err != nil {
 		return false
 	}
-	seen := make(map[string]bool)
-	var merged []string
-	add := func(raw string) {
-		ep := strings.TrimSpace(raw)
-		if ep != "" && !seen[ep] {
-			seen[ep] = true
-			merged = append(merged, ep)
-		}
-	}
-	add(prof.Endpoint)
+
+	activeSet := make(map[string]bool)
+	var activeList []string
 	for _, n := range nodes {
 		if !n.GetEnabled() {
 			continue
@@ -706,14 +700,48 @@ func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {
 		if n.GetCapabilities() != nil && !n.GetCapabilities().GetController() {
 			continue
 		}
-		for _, ep := range n.GetEndpoints() {
-			add(ep)
+		for _, raw := range n.GetEndpoints() {
+			ep := strings.TrimSpace(raw)
+			if ep != "" && !activeSet[ep] {
+				activeSet[ep] = true
+				activeList = append(activeList, ep)
+			}
 		}
 	}
-	for _, ep := range prof.Endpoints {
+	if len(activeList) == 0 {
+		return false
+	}
+
+	newPrimary := strings.TrimSpace(prof.Endpoint)
+	if !activeSet[newPrimary] {
+		newPrimary = ""
+		if v, ok := lastGoodEndpointByNetwork.Load(strings.TrimSpace(prof.NetworkID)); ok {
+			if cached, _ := v.(string); activeSet[strings.TrimSpace(cached)] {
+				newPrimary = strings.TrimSpace(cached)
+			}
+		}
+		if newPrimary == "" {
+			newPrimary = activeList[0]
+		}
+	}
+
+	seen := make(map[string]bool, len(activeList))
+	merged := make([]string, 0, len(activeList))
+	add := func(ep string) {
+		if ep != "" && activeSet[ep] && !seen[ep] {
+			seen[ep] = true
+			merged = append(merged, ep)
+		}
+	}
+	add(newPrimary)
+	for _, raw := range prof.Endpoints {
+		add(strings.TrimSpace(raw))
+	}
+	for _, ep := range activeList {
 		add(ep)
 	}
-	if len(merged) == len(prof.Endpoints) {
+
+	if newPrimary == prof.Endpoint && len(merged) == len(prof.Endpoints) {
 		same := true
 		for i := range merged {
 			if merged[i] != prof.Endpoints[i] {
@@ -725,7 +753,13 @@ func SyncProfileEndpoints(clientDir string, nodes []*pb.Node) bool {
 			return false
 		}
 	}
+	prof.Endpoint = newPrimary
 	prof.Endpoints = merged
+	if v, ok := lastGoodEndpointByNetwork.Load(strings.TrimSpace(prof.NetworkID)); ok {
+		if cached, _ := v.(string); !activeSet[strings.TrimSpace(cached)] {
+			lastGoodEndpointByNetwork.Store(strings.TrimSpace(prof.NetworkID), newPrimary)
+		}
+	}
 	_ = writeJSONAtomic(filepath.Join(clientDir, "profile.json"), prof, 0o600)
 	return true
 }

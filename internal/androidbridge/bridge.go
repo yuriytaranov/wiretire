@@ -601,34 +601,58 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 
 	if gResp, gErr := pb.NewTopologyServiceClient(cc).GetGraph(ctx, &pb.GetGraphRequest{}); gErr == nil {
 		control.SyncProfileEndpoints(configDir, gResp.GetNodes())
-		// When enrolled via a multi-node invite (len(AllowedEntries) > 1), keep AllowedEntries synced
-		// with newly joined controller nodes while preserving single-host pinning when only 1 host is pinned.
+		// When enrolled via a multi-node invite (len(AllowedEntries) > 1), reconcile AllowedEntries
+		// against currently registered nodes (adding new controllers and pruning removed nodes)
+		// while preserving single-host pinning when only 1 host is pinned.
 		if len(snap.AllowedEntries) > 1 {
-			seenHosts := make(map[string]bool, len(snap.AllowedEntries))
-			mergedHosts := append([]string(nil), snap.AllowedEntries...)
-			for _, h := range mergedHosts {
-				seenHosts[strings.ToLower(strings.TrimSpace(h))] = true
-			}
-			added := false
+			activeHosts := make(map[string]string)
+			var orderedActive []string
 			for _, n := range gResp.GetNodes() {
-				if !n.GetEnabled() || (n.GetCapabilities() != nil && !n.GetCapabilities().GetController()) {
+				if !n.GetEnabled() {
 					continue
 				}
 				for _, ep := range n.GetEndpoints() {
-					h := strings.ToLower(hostOf(ep))
-					if h != "" && !seenHosts[h] {
-						seenHosts[h] = true
-						mergedHosts = append(mergedHosts, hostOf(ep))
-						added = true
+					rawHost := hostOf(ep)
+					low := strings.ToLower(rawHost)
+					if low != "" && activeHosts[low] == "" {
+						activeHosts[low] = rawHost
+						orderedActive = append(orderedActive, rawHost)
 					}
 				}
 			}
-			if added {
-				_ = saveAllowedEntries(configDir, mergedHosts)
-				e.mu.Lock()
-				e.allowedEntries = mergedHosts
-				e.mu.Unlock()
-				snap.AllowedEntries = mergedHosts
+			if len(orderedActive) > 0 {
+				seenHosts := make(map[string]bool, len(orderedActive))
+				var mergedHosts []string
+				for _, h := range snap.AllowedEntries {
+					low := strings.ToLower(strings.TrimSpace(h))
+					if canonical, ok := activeHosts[low]; ok && !seenHosts[low] {
+						seenHosts[low] = true
+						mergedHosts = append(mergedHosts, canonical)
+					}
+				}
+				for _, rawHost := range orderedActive {
+					low := strings.ToLower(rawHost)
+					if !seenHosts[low] {
+						seenHosts[low] = true
+						mergedHosts = append(mergedHosts, rawHost)
+					}
+				}
+				changed := len(mergedHosts) != len(snap.AllowedEntries)
+				if !changed {
+					for i := range mergedHosts {
+						if mergedHosts[i] != snap.AllowedEntries[i] {
+							changed = true
+							break
+						}
+					}
+				}
+				if changed && len(mergedHosts) > 0 {
+					_ = saveAllowedEntries(configDir, mergedHosts)
+					e.mu.Lock()
+					e.allowedEntries = mergedHosts
+					e.mu.Unlock()
+					snap.AllowedEntries = mergedHosts
+				}
 			}
 		}
 		e.mu.Lock()
