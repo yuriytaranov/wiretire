@@ -268,7 +268,7 @@
 
   <main class="container">
     <section class="hero">
-      <div class="badge"><span id="hero-version-tag">v1.0.1</span> · AmneziaWG · Raft + mTLS</div>
+      <div class="badge"><span id="hero-version-tag">v1.0.2</span> · AmneziaWG · Raft + mTLS</div>
       <h1>Личная многоузловая сеть<br /><span class="gradient-text">с ручным контролем маршрута</span></h1>
       <p class="subtitle">
         Сквозное шифрование AmneziaWG до выбранного выходного узла через цепочку собственных VPS-релеев,
@@ -276,7 +276,7 @@
         для macOS, Windows, Linux и Android.
       </p>
       <div class="hero-actions">
-        <a href="#downloads" id="hero-dl-btn" class="btn btn-primary">Скачать пакеты v1.0.1</a>
+        <a href="#downloads" id="hero-dl-btn" class="btn btn-primary">Скачать пакеты v1.0.2</a>
         <a id="hero-releases-link" href="#" class="btn">Все файлы релиза на GitHub</a>
       </div>
 
@@ -304,7 +304,7 @@
     </section>
 
     <section id="downloads">
-      <h2>Установочные пакеты <span class="tag" id="dl-version-tag">v1.0.1</span></h2>
+      <h2>Установочные пакеты <span class="tag" id="dl-version-tag">v1.0.2</span></h2>
       <p class="section-lead">Готовые сборки клиентов и серверного узла из официального релиза GitHub.</p>
       <div class="grid">
         <div class="card">
@@ -391,7 +391,7 @@
       <h2>Быстрый старт серверного узла</h2>
       <p class="section-lead">Установка пакета <code>wiretire-server</code> на чистый Debian / Ubuntu VPS и первичная инициализация сети.</p>
       <pre><code id="quickstart-code"># 1. Установка серверного пакета на Linux VPS
-sudo dpkg -i wiretire-server_1.0.1_amd64.deb
+sudo dpkg -i wiretire-server_1.0.2_amd64.deb
 
 # 2. Инициализация первой ноды кластера (выдаёт одноразовую ссылку bootstrap.uri)
 sudo /usr/bin/wiretire-server --init \
@@ -471,7 +471,7 @@ sudo systemctl enable --now wiretire-server</code></pre>
       }
 
       function applyRelease(ver, mf) {
-        var cleanVer = (ver || "1.0.1").replace(/^v/i, "");
+        var cleanVer = (ver || "1.0.2").replace(/^v/i, "");
         var versionTag = (mf && mf.tag) ? mf.tag : ("v" + cleanVer);
         var pageUrl = (mf && mf.release_page_url) ? mf.release_page_url : (repoUrl + "/releases/tag/" + versionTag);
 
@@ -512,7 +512,7 @@ sudo systemctl enable --now wiretire-server</code></pre>
       if (navRepo) navRepo.href = repoUrl;
       if (footerRepo) footerRepo.href = repoUrl;
 
-      applyRelease("1.0.1", null);
+      applyRelease("1.0.2", null);
       fetch("./release.json", { cache: "no-store" })
         .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
         .then(function (mf) {
