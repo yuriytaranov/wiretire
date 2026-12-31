@@ -269,6 +269,31 @@ func (t *Tunnel) UpdatePeer(p PeerConfig) error {
 	return t.dev.IpcSet(b.String())
 }
 
+// ForceHandshake atomically removes and re-adds the peer via UAPI under device.ipcMutex
+// with persistent_keepalive_interval > 0 so amneziawg-go drops any post-suspend stale
+// monotonic keypair and immediately transmits a fresh Handshake Initiation packet.
+func (t *Tunnel) ForceHandshake(p PeerConfig) error {
+	if p.PublicKey.IsZero() {
+		return fmt.Errorf("peer public key is required")
+	}
+	keepalive := p.PersistentKeepalive
+	if keepalive <= 0 {
+		keepalive = 25
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "public_key=%s\nremove=true\n", p.PublicKey.Hex())
+	fmt.Fprintf(&b, "public_key=%s\n", p.PublicKey.Hex())
+	if p.Endpoint != "" {
+		fmt.Fprintf(&b, "endpoint=%s\n", p.Endpoint)
+	}
+	fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", keepalive)
+	b.WriteString("replace_allowed_ips=true\n")
+	for _, pfx := range p.AllowedIPs {
+		fmt.Fprintf(&b, "allowed_ip=%s\n", pfx.String())
+	}
+	return t.dev.IpcSet(b.String())
+}
+
 // RedactedStatus returns the current UAPI status with private_key and preshared_key stripped.
 func (t *Tunnel) RedactedStatus() (string, error) {
 	raw, err := t.dev.IpcGet()

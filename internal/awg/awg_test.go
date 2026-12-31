@@ -286,3 +286,96 @@ func TestNetstackWildcardServerPreservesSecondaryAliasSourceIP(t *testing.T) {
 	}
 	defer resp.Body.Close()
 }
+
+func TestForceHandshakeRenewsSessionWithoutAppTraffic(t *testing.T) {
+	exitPriv, err := GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPriv, err := GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof := DefaultProfile()
+
+	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitPort := uint16(probe.LocalAddr().(*net.UDPAddr).Port)
+	_ = probe.Close()
+	exitEP := fmt.Sprintf("127.0.0.1:%d", exitPort)
+
+	exitTun, err := StartNetstack(DeviceConfig{
+		InterfaceName:  "awg-exit-rekey",
+		MTU:            DefaultMTU,
+		PrivateKey:     exitPriv,
+		ListenPort:     exitPort,
+		Profile:        prof,
+		LocalAddresses: []netip.Addr{netip.MustParseAddr("10.79.0.1")},
+		LogLevel:       device.LogLevelSilent,
+		Peers: []PeerConfig{{
+			PublicKey:  clientPriv.PublicKey(),
+			AllowedIPs: []netip.Prefix{netip.MustParsePrefix("10.79.0.2/32")},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("StartNetstack exit: %v", err)
+	}
+	defer func() { _ = exitTun.Close() }()
+
+	peerCfg := PeerConfig{
+		PublicKey:           exitPriv.PublicKey(),
+		Endpoint:            exitEP,
+		AllowedIPs:          []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+		PersistentKeepalive: 25,
+	}
+	clientTun, err := StartNetstack(DeviceConfig{
+		InterfaceName:  "awg-client-rekey",
+		MTU:            DefaultMTU,
+		PrivateKey:     clientPriv,
+		Profile:        prof,
+		LocalAddresses: []netip.Addr{netip.MustParseAddr("10.79.0.2")},
+		LogLevel:       device.LogLevelSilent,
+		Peers:          []PeerConfig{peerCfg},
+	})
+	if err != nil {
+		t.Fatalf("StartNetstack client: %v", err)
+	}
+	defer func() { _ = clientTun.Close() }()
+
+	var initialHS int64
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _, _, herr := clientTun.HandshakeStatus()
+		if herr == nil && hs > 0 {
+			initialHS = hs
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if initialHS == 0 {
+		t.Fatal("initial handshake did not complete")
+	}
+
+	// Wait >1s so Unix second timestamp advances, then call ForceHandshake with zero app traffic.
+	time.Sleep(1200 * time.Millisecond)
+	if err := clientTun.ForceHandshake(peerCfg); err != nil {
+		t.Fatalf("ForceHandshake: %v", err)
+	}
+
+	var renewedHS int64
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _, _, herr := clientTun.HandshakeStatus()
+		if herr == nil && hs > initialHS {
+			renewedHS = hs
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if renewedHS <= initialHS {
+		t.Fatalf("expected ForceHandshake to trigger immediate new handshake without app traffic (initial=%d renewed=%d)",
+			initialHS, renewedHS)
+	}
+}

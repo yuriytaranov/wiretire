@@ -266,12 +266,14 @@ func TestAndroidBridge_UsersGrantsDevicesCAImportEndpointSwitchAndOfflineCache(t
 }
 
 type fakeAndroidTun struct {
-	mu       sync.Mutex
-	hsSec    int64
-	txBytes  uint64
-	rxBytes  uint64
-	peerEPs  []string
-	closed   atomic.Bool
+	mu            sync.Mutex
+	hsSec         int64
+	txBytes       uint64
+	rxBytes       uint64
+	peerEPs       []string
+	forcedHandshk int
+	onForceHS     func()
+	closed        atomic.Bool
 }
 
 func (f *fakeAndroidTun) HandshakeStatus() (int64, uint64, uint64, error) {
@@ -284,6 +286,18 @@ func (f *fakeAndroidTun) UpdatePeer(p awg.PeerConfig) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.peerEPs = append(f.peerEPs, p.Endpoint)
+	return nil
+}
+
+func (f *fakeAndroidTun) ForceHandshake(p awg.PeerConfig) error {
+	f.mu.Lock()
+	f.peerEPs = append(f.peerEPs, p.Endpoint)
+	f.forcedHandshk++
+	cb := f.onForceHS
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return nil
 }
 
@@ -520,25 +534,61 @@ func TestAndroidBridge_PostDozeLeaseRecoveryStaleHandshakeRebindAndTerminalRevok
 			tunCountAfter, stRecovered)
 	}
 
-	// 3. Simulate stale handshake / TX-without-RX stall -> watchdog MUST automatically Rebind() the UDP socket!
+	// 3. Simulate post-sleep stale handshake (>180s wall-clock):
+	//    (a) When Exit responds promptly to ForceHandshake, tunnel MUST stay "connected" (no false "retrying" flash!).
+	//    (b) When Exit genuinely stops answering past the grace period, tunnel MUST transition to "retrying".
 	advanceClock(1 * time.Second)
 	curTun.mu.Lock()
-	curTun.hsSec = nowFn().Add(-160 * time.Second).Unix()
-	curTun.txBytes += 4096
+	curTun.hsSec = nowFn().Add(-240 * time.Second).Unix()
+	curTun.onForceHS = func() {
+		curTun.mu.Lock()
+		curTun.hsSec = nowFn().Unix()
+		curTun.mu.Unlock()
+	}
 	curTun.mu.Unlock()
 	rebindsBefore := curBind.rebinds.Load()
 	engMobile.PokeWatchdog()
 
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if curBind.rebinds.Load() > rebindsBefore {
+		curTun.mu.Lock()
+		forced := curTun.forcedHandshk
+		curTun.mu.Unlock()
+		if curBind.rebinds.Load() > rebindsBefore && forced >= 1 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if curBind.rebinds.Load() <= rebindsBefore {
-		t.Fatalf("expected watchdog to Rebind() UDP socket on stale handshake, rebinds=%d", curBind.rebinds.Load())
+	stAfterFastWake := engMobile.TunnelStats()
+	if curBind.rebinds.Load() <= rebindsBefore || stAfterFastWake.State != "connected" {
+		t.Fatalf("expected silent post-sleep ForceHandshake without false retrying flash, rebinds=%d stats=%+v",
+			curBind.rebinds.Load(), stAfterFastWake)
 	}
+
+	// Now simulate genuine upstream outage (ForceHandshake receives no reply past grace window) -> MUST show "retrying".
+	advanceClock(1 * time.Second)
+	curTun.mu.Lock()
+	curTun.hsSec = nowFn().Add(-240 * time.Second).Unix()
+	curTun.txBytes += 4096
+	curTun.onForceHS = nil
+	curTun.mu.Unlock()
+	engMobile.PokeWatchdog()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		advanceClock(100 * time.Millisecond)
+		if engMobile.TunnelStats().State == "retrying" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if stOutage := engMobile.TunnelStats(); stOutage.State != "retrying" {
+		t.Fatalf("expected state=retrying after grace period when exit does not respond, got %+v", stOutage)
+	}
+	// Restore handshake before step 4
+	curTun.mu.Lock()
+	curTun.hsSec = nowFn().Unix()
+	curTun.mu.Unlock()
 
 	// 4. Simulate explicit device revocation while approaching renewal window -> supervisor MUST mark TerminalError=true
 	//    so WireTireVpnService immediately tears down Android's tun1 instead of leaving a blackhole!

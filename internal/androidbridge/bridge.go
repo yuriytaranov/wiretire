@@ -36,6 +36,7 @@ type ProtectFunc func(fd int) bool
 type androidTunnelHandle interface {
 	HandshakeStatus() (lastHandshakeSec int64, txBytes uint64, rxBytes uint64, err error)
 	UpdatePeer(p awg.PeerConfig) error
+	ForceHandshake(p awg.PeerConfig) error
 	Close() error
 }
 
@@ -54,8 +55,9 @@ type Engine struct {
 	configDir      string
 	allowedEntries []string
 
-	cc   *grpc.ClientConn
-	ccEp string
+	cc         *grpc.ClientConn
+	ccEp       string
+	ccLastUsed time.Time
 
 	// Active tunnel state (at most one active route on Android)
 	tun                 androidTunnelHandle
@@ -63,6 +65,7 @@ type Engine struct {
 	tunHoldFD           int
 	hasTunHoldFD        bool
 	tunWakeCh           chan struct{}
+	tunNetChanged       bool
 	tunNeedsReestablish bool
 	tunTerminal         bool
 	tunEntryNodeID      string
@@ -104,6 +107,7 @@ type Engine struct {
 	nowFn            func() time.Time
 	watchdogInterval time.Duration
 	rebindCooldown   time.Duration
+	retryingGrace    time.Duration
 	handshakeTimeout time.Duration
 	tunnelStarter    func(cfg awg.DeviceConfig, fd int) (androidTunnelHandle, error)
 	udpBindFactory   func(fn ProtectFunc) androidUDPBind
@@ -454,10 +458,20 @@ func (e *Engine) resetConn() {
 	cc := e.cc
 	e.cc = nil
 	e.ccEp = ""
+	e.ccLastUsed = time.Time{}
 	e.mu.Unlock()
 	if cc != nil {
 		_ = cc.Close()
 	}
+}
+
+func (e *Engine) touchConnUsed() {
+	now := e.now().UTC()
+	e.mu.Lock()
+	if e.cc != nil {
+		e.ccLastUsed = now
+	}
+	e.mu.Unlock()
 }
 
 func (e *Engine) getAllowedEntries(configDir string, prof control.ClientProfile) []string {
@@ -477,9 +491,14 @@ func (e *Engine) getAllowedEntries(configDir string, prof control.ClientProfile)
 }
 
 func (e *Engine) dialControl(configDir string) (*grpc.ClientConn, control.ClientProfile, error) {
+	cc, prof, _, err := e.dialControlWithInfo(configDir)
+	return cc, prof, err
+}
+
+func (e *Engine) dialControlWithInfo(configDir string) (*grpc.ClientConn, control.ClientProfile, bool, error) {
 	prof, err := control.LoadClientProfile(configDir)
 	if err != nil {
-		return nil, control.ClientProfile{}, err
+		return nil, control.ClientProfile{}, false, err
 	}
 	allowed := e.getAllowedEntries(configDir, prof)
 	anyAllowed := false
@@ -490,22 +509,36 @@ func (e *Engine) dialControl(configDir string) (*grpc.ClientConn, control.Client
 		}
 	}
 	if !anyAllowed {
-		return nil, control.ClientProfile{}, fmt.Errorf("control endpoints %v blocked by allowed_entries %v", prof.CandidateEndpoints(""), allowed)
+		return nil, control.ClientProfile{}, false, fmt.Errorf("control endpoints %v blocked by allowed_entries %v", prof.CandidateEndpoints(""), allowed)
 	}
 
+	now := e.now().UTC()
+	var staleToClose *grpc.ClientConn
 	e.mu.Lock()
 	if e.cc != nil && e.ccEp == prof.Endpoint {
-		cc := e.cc
-		e.mu.Unlock()
-		return cc, prof, nil
+		if !e.ccLastUsed.IsZero() && now.Sub(e.ccLastUsed) > 45*time.Second {
+			// Proactively replace long-idle pre-sleep TCP socket so post-wake refreshes
+			// don't wait on a NAT-dropped connection.
+			staleToClose = e.cc
+			e.cc = nil
+			e.ccEp = ""
+			e.ccLastUsed = time.Time{}
+		} else {
+			cc := e.cc
+			e.mu.Unlock()
+			return cc, prof, true, nil
+		}
 	}
 	pfn := e.protectFn
 	e.mu.Unlock()
+	if staleToClose != nil {
+		_ = staleToClose.Close()
+	}
 
 	dialFn := newProtectedDialer(pfn)
 	cc, _, err := control.DialClientDirAllowedWithDialer(configDir, "", allowed, nil, dialFn)
 	if err != nil {
-		return nil, control.ClientProfile{}, err
+		return nil, control.ClientProfile{}, false, err
 	}
 	e.mu.Lock()
 	if e.cc != nil {
@@ -513,8 +546,9 @@ func (e *Engine) dialControl(configDir string) (*grpc.ClientConn, control.Client
 	}
 	e.cc = cc
 	e.ccEp = prof.Endpoint
+	e.ccLastUsed = now
 	e.mu.Unlock()
-	return cc, prof, nil
+	return cc, prof, false, nil
 }
 
 // --- State Snapshot ---
@@ -576,7 +610,7 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
-	cc, _, derr := e.dialControl(configDir)
+	cc, _, wasCached, derr := e.dialControlWithInfo(configDir)
 	if derr != nil {
 		e.recordControlErr(derr)
 		snap.ControlState = "unreachable"
@@ -585,7 +619,25 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 		return snap, nil
 	}
 
-	rResp, rErr := pb.NewRoutesServiceClient(cc).ListRoutes(ctx, &pb.ListRoutesRequest{})
+	listCtx := ctx
+	var listCancel context.CancelFunc
+	if wasCached {
+		listCtx, listCancel = context.WithTimeout(context.Background(), 3*time.Second)
+	}
+	rResp, rErr := pb.NewRoutesServiceClient(cc).ListRoutes(listCtx, &pb.ListRoutesRequest{})
+	if listCancel != nil {
+		listCancel()
+	}
+	if rErr != nil && wasCached && !isAuthOrRevokeRejection(rErr) {
+		// Stale cached TCP connection after device sleep or NAT drop -> reset and dial once fresh!
+		e.resetConn()
+		if cc2, _, _, derr2 := e.dialControlWithInfo(configDir); derr2 == nil {
+			cc = cc2
+			retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rResp, rErr = pb.NewRoutesServiceClient(cc).ListRoutes(retryCtx, &pb.ListRoutesRequest{})
+			retryCancel()
+		}
+	}
 	if rErr != nil {
 		e.recordControlErr(rErr)
 		e.mu.Lock()
@@ -595,6 +647,7 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 		e.mu.Unlock()
 		return snap, nil
 	}
+	e.touchConnUsed()
 
 	now := time.Now().UTC()
 	ctrlSt := "connected"
@@ -1434,18 +1487,31 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 }
 
 func (e *Engine) fetchRenewalProfile(ctx context.Context, configDir, routeID string, rev uint64, privKey awg.Key) (*pb.GetPreparedProfileResponse, error) {
-	cc, _, err := e.dialControl(configDir)
+	cc, _, wasCached, err := e.dialControlWithInfo(configDir)
 	if err != nil {
 		return nil, err
 	}
-	rCtx, rCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer rCancel()
-	return pb.NewConnectionsServiceClient(cc).GetPreparedProfile(rCtx, &pb.GetPreparedProfileRequest{
+	req := &pb.GetPreparedProfileRequest{
 		RouteId:            routeID,
 		Revision:           rev,
 		SessionSlot:        "android:" + routeID,
 		ClientPublicAwgKey: privKey.PublicKey().Base64(),
-	})
+	}
+	rCtx, rCancel := context.WithTimeout(ctx, 4*time.Second)
+	resp, rerr := pb.NewConnectionsServiceClient(cc).GetPreparedProfile(rCtx, req)
+	rCancel()
+	if rerr != nil && wasCached && !isAuthOrRevokeRejection(rerr) && ctx.Err() == nil {
+		e.resetConn()
+		if cc2, _, _, derr2 := e.dialControlWithInfo(configDir); derr2 == nil {
+			rCtx2, rCancel2 := context.WithTimeout(ctx, 5*time.Second)
+			resp, rerr = pb.NewConnectionsServiceClient(cc2).GetPreparedProfile(rCtx2, req)
+			rCancel2()
+		}
+	}
+	if rerr == nil {
+		e.touchConnUsed()
+	}
+	return resp, rerr
 }
 
 func (e *Engine) watchdogLoop(
@@ -1463,12 +1529,20 @@ func (e *Engine) watchdogLoop(
 	e.mu.Lock()
 	interval := e.watchdogInterval
 	cooldown := e.rebindCooldown
+	grace := e.retryingGrace
 	e.mu.Unlock()
 	if interval <= 0 {
 		interval = 4 * time.Second
 	}
 	if cooldown <= 0 {
 		cooldown = 16 * time.Second
+	}
+	if grace <= 0 {
+		if cooldown < 2*time.Second {
+			grace = 2 * cooldown
+		} else {
+			grace = 12 * time.Second
+		}
 	}
 
 	ticker := time.NewTicker(interval)
@@ -1486,6 +1560,9 @@ func (e *Engine) watchdogLoop(
 		lastRxProgressAt   = prevWall
 		lastRebindAt       time.Time
 		lastRenewWarnAt    time.Time
+		recoveryStartedAt  time.Time
+		hsAtRecoveryStart  int64
+		recoveryAttempts   int
 		candCursor         int
 	)
 
@@ -1606,6 +1683,9 @@ func (e *Engine) watchdogLoop(
 			lastTxAtRxProgress = 0
 			lastRxProgressAt = now
 			lastRebindAt = now
+			recoveryStartedAt = time.Time{}
+			hsAtRecoveryStart = 0
+			recoveryAttempts = 0
 
 			e.mu.Lock()
 			if ctx.Err() != nil {
@@ -1673,21 +1753,26 @@ func (e *Engine) watchdogLoop(
 			}
 		}
 
-		// 3. Real AmneziaWG handshake & traffic stall recovery (UDP socket Rebind + entry-IP rotation).
+		// 3. Real AmneziaWG handshake & traffic stall recovery (UDP socket Rebind + ForceHandshake).
 		e.mu.Lock()
 		curTun := e.tun
 		curBind := e.udpBind
 		entryNodeID := e.tunEntryNodeID
 		curEntryEP := e.tunEntryEP
 		prevState := e.tunState
+		netChanged := e.tunNetChanged
+		e.tunNetChanged = false
 		e.mu.Unlock()
 
 		if curTun != nil {
 			hsSec, txBytes, rxBytes, herr := curTun.HandshakeStatus()
-			if rxBytes > lastRxBytes {
+			rxAdvanced := rxBytes > lastRxBytes
+			if rxAdvanced {
 				lastRxBytes = rxBytes
 				lastTxAtRxProgress = txBytes
 				lastRxProgressAt = now
+				recoveryStartedAt = time.Time{}
+				recoveryAttempts = 0
 			} else if lastRxProgressAt.IsZero() {
 				lastRxBytes = rxBytes
 				lastTxAtRxProgress = txBytes
@@ -1702,51 +1787,98 @@ func (e *Engine) watchdogLoop(
 				}
 			}
 
-			txStalled := txBytes > lastTxAtRxProgress &&
-				rxBytes == lastRxBytes &&
-				now.Sub(lastRxProgressAt) >= cooldown &&
-				hsAge > 35*time.Second
-			hsStaleForRebind := herr != nil || hsSec == 0 || hsAge > 150*time.Second
-			wakeNeedsRebind := (wokeFromSleep || poked) && hsAge > 60*time.Second
-
-			if (txStalled || hsStaleForRebind || wakeNeedsRebind) &&
-				(lastRebindAt.IsZero() || now.Sub(lastRebindAt) >= cooldown) {
-				lastRebindAt = now
-				lastTxAtRxProgress = txBytes
-
-				candidates := e.orderedEntryCandidates(entryNodeID, curEntryEP)
-				nextEP := curEntryEP
-				if len(candidates) > 1 {
-					candCursor = (candCursor + 1) % len(candidates)
-					nextEP = candidates[candCursor]
-					if nextEP == curEntryEP {
-						candCursor = (candCursor + 1) % len(candidates)
-						nextEP = candidates[candCursor]
-					}
-				}
-				if curBind != nil {
-					if rerr := curBind.Rebind(); rerr != nil {
-						e.logEvent("WARN", "route=%s UDP socket rebind failed: %v", routeID, rerr)
-					}
-				}
-				_ = curTun.UpdatePeer(awg.PeerConfig{
-					PublicKey:           exitPubKey,
-					Endpoint:            nextEP,
-					AllowedIPs:          []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
-					PersistentKeepalive: 25,
-				})
-				curEntryEP = nextEP
-				e.mu.Lock()
-				e.tunEntryEP = nextEP
-				e.mu.Unlock()
-				e.logEvent("WARN", "route=%s liveness recovery: rebound UDP socket -> %s (hs_age=%s tx_stalled=%v wake=%v)",
-					routeID, nextEP, hsAge.Round(time.Second), txStalled, wokeFromSleep)
+			if !recoveryStartedAt.IsZero() && herr == nil && hsSec > hsAtRecoveryStart && hsAge <= 180*time.Second {
+				recoveryStartedAt = time.Time{}
+				recoveryAttempts = 0
 			}
 
+			txStalled := txBytes > lastTxAtRxProgress &&
+				!rxAdvanced &&
+				now.Sub(lastRxProgressAt) >= cooldown &&
+				hsAge > 35*time.Second
+			hsStale := herr != nil || hsSec == 0 || hsAge > 180*time.Second
+			wakeStale := (wokeFromSleep || poked) && hsAge > 90*time.Second
+			needsRecovery := netChanged || (!rxAdvanced && (txStalled || hsStale || wakeStale))
+
+			if needsRecovery {
+				if recoveryStartedAt.IsZero() {
+					recoveryStartedAt = now
+					hsAtRecoveryStart = hsSec
+				}
+				if netChanged || lastRebindAt.IsZero() || now.Sub(lastRebindAt) >= cooldown {
+					lastRebindAt = now
+					lastTxAtRxProgress = txBytes
+
+					candidates := e.orderedEntryCandidates(entryNodeID, curEntryEP)
+					nextEP := curEntryEP
+					if recoveryAttempts >= 1 && len(candidates) > 1 {
+						candCursor = (candCursor + 1) % len(candidates)
+						nextEP = candidates[candCursor]
+						if nextEP == curEntryEP {
+							candCursor = (candCursor + 1) % len(candidates)
+							nextEP = candidates[candCursor]
+						}
+					}
+					recoveryAttempts++
+
+					if !netChanged && curBind != nil {
+						if rerr := curBind.Rebind(); rerr != nil {
+							e.logEvent("WARN", "route=%s UDP socket rebind failed: %v", routeID, rerr)
+						}
+					}
+					_ = curTun.ForceHandshake(awg.PeerConfig{
+						PublicKey:           exitPubKey,
+						Endpoint:            nextEP,
+						AllowedIPs:          []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+						PersistentKeepalive: 25,
+					})
+					curEntryEP = nextEP
+					e.mu.Lock()
+					e.tunEntryEP = nextEP
+					e.mu.Unlock()
+					e.logEvent("INFO", "route=%s refreshing AmneziaWG session -> %s (hs_age=%s tx_stalled=%v wake=%v net_switch=%v)",
+						routeID, nextEP, hsAge.Round(time.Second), txStalled, wokeFromSleep || poked, netChanged)
+
+					// Poll briefly so fast post-wake handshakes (~150-300ms) resolve within the same tick
+					// without ever entering a visible "retrying" state.
+					pollStep := min(150*time.Millisecond, max(5*time.Millisecond, interval/4))
+					for i := 0; i < 6; i++ {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(pollStep):
+						}
+						nhs, ntx, nrx, nerr := curTun.HandshakeStatus()
+						if nerr == nil && (nhs > hsAtRecoveryStart || nrx > lastRxBytes) {
+							hsSec, txBytes, rxBytes, herr = nhs, ntx, nrx, nil
+							if nrx > lastRxBytes {
+								lastRxBytes = nrx
+								lastTxAtRxProgress = ntx
+								lastRxProgressAt = e.now().UTC()
+							}
+							now = e.now().UTC()
+							hsAge = now.Sub(time.Unix(hsSec, 0))
+							if hsAge < 0 {
+								hsAge = 0
+							}
+							recoveryStartedAt = time.Time{}
+							recoveryAttempts = 0
+							break
+						}
+					}
+				}
+			} else if !hsStale && !txStalled {
+				recoveryStartedAt = time.Time{}
+				recoveryAttempts = 0
+			}
+
+			now = e.now().UTC()
+			showRetrying := !recoveryStartedAt.IsZero() && now.Sub(recoveryStartedAt) >= grace
+
 			e.mu.Lock()
-			if herr != nil || hsSec == 0 || hsAge > 180*time.Second {
+			if showRetrying {
 				e.tunState = "retrying"
-				e.tunLastErr = "no fresh AmneziaWG handshake from exit"
+				e.tunLastErr = "Нет ответа от узла выхода, переподключение…"
 				e.tunErrReason = string(model.ReasonExitUnreachable)
 			} else {
 				e.tunState = "connected"
@@ -1855,6 +1987,9 @@ func (e *Engine) NotifyNetworkChanged() error {
 	bind := e.udpBind
 	wakeCh := e.tunWakeCh
 	routeID := e.tunRouteID
+	if e.tun != nil {
+		e.tunNetChanged = true
+	}
 	e.mu.Unlock()
 	var err error
 	if bind != nil {

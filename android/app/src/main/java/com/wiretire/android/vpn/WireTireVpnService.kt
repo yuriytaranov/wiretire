@@ -828,9 +828,6 @@ class WireTireVpnService : VpnService() {
 
                 if (cur.state == "retrying") {
                     prevTimeMs = nowMs
-                    if (rt.lastError != cur.lastError && cur.lastError.isNotBlank()) {
-                        _runtimeState.value = rt.copy(lastError = cur.lastError)
-                    }
                     updateNotification(title, "Восстановление связи…")
                     continue
                 }
