@@ -151,6 +151,12 @@ func wt_notify_network_changed() *C.char {
 	return okJSON(map[string]bool{"rebound": true})
 }
 
+//export wt_poke_watchdog
+func wt_poke_watchdog() *C.char {
+	androidbridge.Default().PokeWatchdog()
+	return okJSON(map[string]bool{"poked": true})
+}
+
 //export wt_route_check
 func wt_route_check(configDir, routeID *C.char, revision C.ulonglong) *C.char {
 	res, err := androidbridge.Default().RouteCheck(C.GoString(configDir), C.GoString(routeID), uint64(revision))

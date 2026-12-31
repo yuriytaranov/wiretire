@@ -45,6 +45,7 @@ object GoBridge {
     @JvmStatic private external fun nativeStopTunnel(reason: String): String
     @JvmStatic private external fun nativeTunnelStats(): String
     @JvmStatic private external fun nativeNotifyNetworkChanged(): String
+    @JvmStatic private external fun nativePokeWatchdog(): String
     @JvmStatic private external fun nativeRouteCheck(configDir: String, routeId: String, revision: Long): String
     @JvmStatic private external fun nativeRouteSave(configDir: String, routeId: String, name: String, relaysCsv: String, exitId: String, allowDirect: Boolean): String
     @JvmStatic private external fun nativeRoutePreparePublish(configDir: String, routeId: String, revision: Long): String
@@ -98,21 +99,35 @@ object GoBridge {
 
     data class TunnelTrafficStats(
         val active: Boolean,
+        val state: String = "",
         val rxBytes: Long,
-        val txBytes: Long
+        val txBytes: Long,
+        val needsReestablish: Boolean = false,
+        val terminalError: Boolean = false,
+        val lastError: String = "",
+        val lastErrorCode: String = ""
     )
 
     fun tunnelStats(): TunnelTrafficStats {
         val data = unwrap(nativeTunnelStats())
         return TunnelTrafficStats(
             active = data.optBoolean("active", false),
+            state = data.optString("state", ""),
             rxBytes = data.optLong("rx_bytes", 0L),
-            txBytes = data.optLong("tx_bytes", 0L)
+            txBytes = data.optLong("tx_bytes", 0L),
+            needsReestablish = data.optBoolean("needs_reestablish", false),
+            terminalError = data.optBoolean("terminal_error", false),
+            lastError = data.optString("last_error", ""),
+            lastErrorCode = data.optString("last_error_code", "")
         )
     }
 
     fun notifyNetworkChanged() {
         runCatching { unwrap(nativeNotifyNetworkChanged()) }
+    }
+
+    fun pokeWatchdog() {
+        runCatching { unwrap(nativePokeWatchdog()) }
     }
 
     fun routeCheck(configDir: String, routeId: String, revision: Long = 0L): RouteCheckResult =

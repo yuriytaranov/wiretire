@@ -73,17 +73,31 @@ func newProtectedUDPBind(protectFn func(fd int) bool) *awg.MarkedUDPBind {
 	})
 }
 
-// startAndroidAWGTunnel duplicates callerTunFD so Go has exclusive ownership of its own fd
-// while Android's VpnService keeps exclusive ownership of its ParcelFileDescriptor.
-func startAndroidAWGTunnel(cfg awg.DeviceConfig, callerTunFD int) (*awg.Tunnel, error) {
+func dupAndroidTunFD(callerTunFD int) (int, error) {
 	if callerTunFD < 0 {
-		return nil, fmt.Errorf("invalid Android TUN fd %d", callerTunFD)
+		return -1, fmt.Errorf("invalid Android TUN fd %d", callerTunFD)
 	}
 	dupFD, err := unix.Dup(callerTunFD)
 	if err != nil {
-		return nil, fmt.Errorf("dup Android TUN fd %d: %w", callerTunFD, err)
+		return -1, fmt.Errorf("dup Android TUN fd %d: %w", callerTunFD, err)
 	}
 	unix.CloseOnExec(dupFD)
+	return dupFD, nil
+}
+
+func closeAndroidTunFD(fd int) {
+	if fd >= 0 {
+		_ = unix.Close(fd)
+	}
+}
+
+// startAndroidAWGTunnel duplicates callerTunFD so Go has exclusive ownership of its own fd
+// while Android's VpnService (and Engine's session recovery holder) keeps ownership of callerTunFD.
+func startAndroidAWGTunnel(cfg awg.DeviceConfig, callerTunFD int) (*awg.Tunnel, error) {
+	dupFD, err := dupAndroidTunFD(callerTunFD)
+	if err != nil {
+		return nil, err
+	}
 	f := os.NewFile(uintptr(dupFD), "android-vpn-tun")
 	if f == nil {
 		_ = unix.Close(dupFD)

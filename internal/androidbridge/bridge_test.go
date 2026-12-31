@@ -6,9 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
+
+	"wiretire/internal/awg"
 	"wiretire/internal/control"
 	"wiretire/internal/pki"
 )
@@ -258,4 +263,317 @@ func TestAndroidBridge_UsersGrantsDevicesCAImportEndpointSwitchAndOfflineCache(t
 		t.Fatal("expected ca.key to be deleted by RemoveLocalCA")
 	}
 	_ = strings.TrimSpace
+}
+
+type fakeAndroidTun struct {
+	mu       sync.Mutex
+	hsSec    int64
+	txBytes  uint64
+	rxBytes  uint64
+	peerEPs  []string
+	closed   atomic.Bool
+}
+
+func (f *fakeAndroidTun) HandshakeStatus() (int64, uint64, uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hsSec, f.txBytes, f.rxBytes, nil
+}
+
+func (f *fakeAndroidTun) UpdatePeer(p awg.PeerConfig) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.peerEPs = append(f.peerEPs, p.Endpoint)
+	return nil
+}
+
+func (f *fakeAndroidTun) Close() error {
+	f.closed.Store(true)
+	return nil
+}
+
+type fakeAndroidBind struct {
+	rebinds atomic.Int64
+}
+
+func (b *fakeAndroidBind) Open(uport uint16) ([]conn.ReceiveFunc, uint16, error) {
+	return nil, uport, nil
+}
+func (b *fakeAndroidBind) Close() error                                  { return nil }
+func (b *fakeAndroidBind) SetMark(mark uint32) error                     { return nil }
+func (b *fakeAndroidBind) Send(bufs [][]byte, ep conn.Endpoint) error    { return nil }
+func (b *fakeAndroidBind) ParseEndpoint(s string) (conn.Endpoint, error) { return nil, nil }
+func (b *fakeAndroidBind) BatchSize() int                                { return 1 }
+func (b *fakeAndroidBind) Rebind() error {
+	b.rebinds.Add(1)
+	return nil
+}
+
+func TestAndroidBridge_PostDozeLeaseRecoveryStaleHandshakeRebindAndTerminalRevoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Simulated clock shared between control server and Android bridge Engine so we can deterministically
+	// advance across 1-hour lease boundaries (Deep Doze / offline) in milliseconds!
+	var clockMu sync.Mutex
+	simNow := time.Now().UTC().Truncate(time.Second)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return simNow
+	}
+	advanceClock := func(d time.Duration) time.Time {
+		clockMu.Lock()
+		simNow = simNow.Add(d)
+		cur := simNow
+		clockMu.Unlock()
+		return cur
+	}
+
+	srvDir := t.TempDir()
+	ctrlAddr := reserveFreeTCPAddr(t)
+	initRes, err := control.InitServer(control.InitOptions{
+		DataDir:   srvDir,
+		NetworkID: "wt-doze-recovery-test",
+		NodeID:    "exit-a",
+		Label:     "Exit A",
+		Endpoints: []string{ctrlAddr},
+	})
+	if err != nil {
+		t.Fatalf("InitServer: %v", err)
+	}
+	exitKey, err := awg.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey: %v", err)
+	}
+
+	startServerAt := func(addr string) *control.Server {
+		s, serr := control.NewServer(control.ServerOptions{
+			DataDir:      srvDir,
+			PeerLeaseTTL: 1 * time.Hour,
+			Now:          nowFn,
+			DataplaneInfoFunc: func() (string, uint16, string) {
+				return exitKey.PublicKey().Base64(), 51820, "10.99.0.1"
+			},
+		})
+		if serr != nil {
+			t.Fatalf("NewServer: %v", serr)
+		}
+		if _, serr := s.Start(addr); serr != nil {
+			_ = s.Stop()
+			t.Fatalf("s.Start(%s): %v", addr, serr)
+		}
+		return s
+	}
+
+	srv := startServerAt(ctrlAddr)
+	defer func() {
+		if srv != nil {
+			_ = srv.Stop()
+		}
+	}()
+
+	ownerDir := t.TempDir()
+	initRes.BootstrapBundle.Endpoint = ctrlAddr
+	if _, err := control.BootstrapOwnerFlow(ctx, control.BootstrapFlowOptions{
+		ClientDir:     ownerDir,
+		Bundle:        initRes.BootstrapBundle,
+		OwnerUserID:   "owner",
+		DeviceID:      "desktop-1",
+		NodeEndpoints: []string{ctrlAddr},
+	}); err != nil {
+		t.Fatalf("BootstrapOwnerFlow: %v", err)
+	}
+
+	engOwner := &Engine{}
+	_ = engOwner.Init(ownerDir, "")
+	savedRev, err := engOwner.RouteSave(ownerDir, "ro", "RO", "", "exit-a", true)
+	if err != nil {
+		t.Fatalf("RouteSave: %v", err)
+	}
+	if err := engOwner.RoutePreparePublish(ownerDir, "ro", savedRev); err != nil {
+		t.Fatalf("RoutePreparePublish: %v", err)
+	}
+	if err := engOwner.UserUpsert(ownerDir, "user-1", "user", true); err != nil {
+		t.Fatalf("UserUpsert: %v", err)
+	}
+	if err := engOwner.RouteSetGrant(ownerDir, "user-1", "ro", true); err != nil {
+		t.Fatalf("RouteSetGrant: %v", err)
+	}
+	inviteURI, err := engOwner.InviteCreateWithEndpoint(ownerDir, "user-1", "device", 600, ctrlAddr)
+	if err != nil {
+		t.Fatalf("InviteCreate: %v", err)
+	}
+
+	mobileDir := t.TempDir()
+	var tunMu sync.Mutex
+	var createdTuns []*fakeAndroidTun
+	var latestBind *fakeAndroidBind
+
+	engMobile := &Engine{
+		nowFn:            nowFn,
+		watchdogInterval: 25 * time.Millisecond,
+		rebindCooldown:   40 * time.Millisecond,
+		handshakeTimeout: 300 * time.Millisecond,
+		udpBindFactory: func(_ ProtectFunc) androidUDPBind {
+			b := &fakeAndroidBind{}
+			tunMu.Lock()
+			latestBind = b
+			tunMu.Unlock()
+			return b
+		},
+		tunnelStarter: func(cfg awg.DeviceConfig, _ int) (androidTunnelHandle, error) {
+			if !cfg.RejectIPv6 {
+				t.Errorf("expected Android DeviceConfig.RejectIPv6 to be enabled")
+			}
+			ft := &fakeAndroidTun{
+				hsSec:   nowFn().Unix(),
+				txBytes: 1200,
+				rxBytes: 2400,
+			}
+			tunMu.Lock()
+			createdTuns = append(createdTuns, ft)
+			tunMu.Unlock()
+			return ft, nil
+		},
+	}
+	if err := engMobile.Init(mobileDir, ""); err != nil {
+		t.Fatalf("engMobile.Init: %v", err)
+	}
+
+	sub, err := engMobile.JoinSubmit(mobileDir, inviteURI, "mobile-1")
+	if err != nil {
+		t.Fatalf("JoinSubmit: %v", err)
+	}
+	if err := engOwner.ApproveEnrollment(ownerDir, sub.EnrollmentID, sub.PublicKeyFingerprint); err != nil {
+		t.Fatalf("ApproveEnrollment: %v", err)
+	}
+	if _, err := engMobile.JoinComplete(mobileDir); err != nil {
+		t.Fatalf("JoinComplete: %v", err)
+	}
+
+	// Provide a valid temporary file fd so dupAndroidTunFD succeeds on Unix/macOS/Linux.
+	dummyTunFile, err := os.CreateTemp(t.TempDir(), "dummy-tun-*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	defer dummyTunFile.Close()
+
+	dto, err := engMobile.StartTunnel(mobileDir, "ro", 0, int(dummyTunFile.Fd()))
+	if err != nil || dto.State != "connected" {
+		t.Fatalf("StartTunnel: dto=%+v err=%v", dto, err)
+	}
+	defer engMobile.StopTunnel("test_cleanup")
+
+	// 1. Simulate Deep Doze / offline outage across the 1-hour lease boundary:
+	//    Stop control server, jump simulated clock +65 minutes past validUntil.
+	_ = srv.Stop()
+	srv = nil
+	advanceClock(65 * time.Minute)
+	engMobile.PokeWatchdog()
+
+	// Wait until watchdog closes the expired tunnel and enters non-terminal "retrying" (NOT permanently dead!).
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := engMobile.TunnelStats()
+		tunMu.Lock()
+		firstClosed := len(createdTuns) == 1 && createdTuns[0].closed.Load()
+		tunMu.Unlock()
+		if firstClosed && st.State == "retrying" && !st.TerminalError {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	stDuringOutage := engMobile.TunnelStats()
+	tunMu.Lock()
+	firstTunClosed := createdTuns[0].closed.Load()
+	tunMu.Unlock()
+	if !firstTunClosed || stDuringOutage.State != "retrying" || stDuringOutage.TerminalError {
+		t.Fatalf("expected expired tunnel closed & supervisor retrying (non-terminal), got closed=%v stats=%+v",
+			firstTunClosed, stDuringOutage)
+	}
+
+	// 2. Device exits Deep Doze / Wi-Fi returns -> restart control server on same endpoint and call NotifyNetworkChanged().
+	//    Supervisor MUST autonomously acquire a fresh 1h lease and restart AWG tunnel to "connected"!
+	srv = startServerAt(ctrlAddr)
+	_ = engMobile.NotifyNetworkChanged()
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st := engMobile.TunnelStats()
+		tunMu.Lock()
+		tunCount := len(createdTuns)
+		tunMu.Unlock()
+		if st.State == "connected" && st.Active && tunCount >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stRecovered := engMobile.TunnelStats()
+	tunMu.Lock()
+	tunCountAfter := len(createdTuns)
+	curTun := createdTuns[len(createdTuns)-1]
+	curBind := latestBind
+	tunMu.Unlock()
+	if stRecovered.State != "connected" || !stRecovered.Active || tunCountAfter < 2 {
+		t.Fatalf("expected autonomous post-Doze tunnel recovery to connected, got count=%d stats=%+v",
+			tunCountAfter, stRecovered)
+	}
+
+	// 3. Simulate stale handshake / TX-without-RX stall -> watchdog MUST automatically Rebind() the UDP socket!
+	advanceClock(1 * time.Second)
+	curTun.mu.Lock()
+	curTun.hsSec = nowFn().Add(-160 * time.Second).Unix()
+	curTun.txBytes += 4096
+	curTun.mu.Unlock()
+	rebindsBefore := curBind.rebinds.Load()
+	engMobile.PokeWatchdog()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if curBind.rebinds.Load() > rebindsBefore {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if curBind.rebinds.Load() <= rebindsBefore {
+		t.Fatalf("expected watchdog to Rebind() UDP socket on stale handshake, rebinds=%d", curBind.rebinds.Load())
+	}
+
+	// 4. Simulate explicit device revocation while approaching renewal window -> supervisor MUST mark TerminalError=true
+	//    so WireTireVpnService immediately tears down Android's tun1 instead of leaving a blackhole!
+	if err := engOwner.RevokeDevice(ownerDir, "mobile-1", "test revoke"); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	advanceClock(57 * time.Minute) // inside 5-minute proactive renewal window
+	engMobile.PokeWatchdog()
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st := engMobile.TunnelStats()
+		if st.TerminalError && st.State == "auth_required" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stRevoked := engMobile.TunnelStats()
+	if !stRevoked.TerminalError || stRevoked.State != "auth_required" {
+		t.Fatalf("expected TerminalError=true and state=auth_required on device revocation, got %+v", stRevoked)
+	}
+
+	// 5. Verify RecentLogs were persisted to tunnel.log and returned in StateSnapshot with zero private key leakage!
+	snap, err := engMobile.GetCachedState(mobileDir)
+	if err != nil {
+		t.Fatalf("GetCachedState: %v", err)
+	}
+	if len(snap.RecentLogs) == 0 {
+		t.Fatal("expected non-empty sanitized RecentLogs in StateSnapshot")
+	}
+	joinedLogs := strings.Join(snap.RecentLogs, "\n")
+	if !strings.Contains(joinedLogs, "automatically restored after lease renewal") {
+		t.Fatalf("expected recovery event in RecentLogs, got:\n%s", joinedLogs)
+	}
+	if strings.Contains(joinedLogs, "PRIVATE KEY") {
+		t.Fatal("RecentLogs must never contain private keys")
+	}
 }

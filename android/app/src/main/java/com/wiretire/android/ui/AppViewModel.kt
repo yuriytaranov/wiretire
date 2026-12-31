@@ -2,6 +2,7 @@ package com.wiretire.android.ui
 
 import android.content.Context
 import android.net.VpnService
+import android.os.PowerManager
 import com.wiretire.android.bridge.CoreStateSnapshot
 import com.wiretire.android.bridge.GoBridge
 import com.wiretire.android.bridge.InvitePreview
@@ -76,6 +77,7 @@ data class UiState(
     val stagedCaBackupContent: String = "",
     val vpnPermissionRefused: Boolean = false,
     val keystoreBacked: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = true,
     val update: UpdateStatusState = UpdateStatusState()
 ) {
     val isRevoked: Boolean
@@ -245,7 +247,8 @@ object CoreSnapshotMerger {
                 controlState = "unreachable",
                 controlLastError = incoming.controlLastError,
                 controlObservedAt = incoming.controlObservedAt,
-                tunnel = incoming.tunnel
+                tunnel = incoming.tunnel,
+                recentLogs = incoming.recentLogs.ifEmpty { prev.core.recentLogs }
             )
             return prev.copy(
                 loading = false,
@@ -326,6 +329,7 @@ class WireTireController(private val appContext: Context) {
                 defaultRouteId = policyStore.loadDefaultRouteId(),
                 autoReconnectOnBoot = policyStore.loadAutoReconnectOnBoot(),
                 keystoreBacked = KeystoreVault.isVaultBacked(appContext),
+                batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext),
                 update = updateStore.loadStatus()
             )
         }
@@ -452,6 +456,7 @@ class WireTireController(private val appContext: Context) {
                     lastRouteRevision = last.second,
                     defaultRouteId = defRouteId,
                     keystoreBacked = KeystoreVault.isVaultBacked(appContext),
+                    batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext),
                     update = updateStore.loadStatus(checking = _ui.value.update.checking)
                 )
                 maybeAutoCheckUpdates()
@@ -461,6 +466,7 @@ class WireTireController(private val appContext: Context) {
                 }
             }.onFailure { err ->
                 _ui.value = CoreSnapshotMerger.mergeRefreshFailure(_ui.value, err.message ?: "неизвестная ошибка")
+                    .copy(batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext))
             }
             refreshInstalledApps()
         }
@@ -1159,6 +1165,21 @@ class WireTireController(private val appContext: Context) {
     }
 
     fun prepareVpnIntent(): android.content.Intent? = VpnService.prepare(appContext)
+
+    fun refreshBatteryOptimizationState() {
+        _ui.value = _ui.value.copy(
+            batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext)
+        )
+    }
+
+    companion object {
+        fun isBatteryOptimizationIgnored(context: Context): Boolean {
+            return runCatching {
+                val pm = context.getSystemService(PowerManager::class.java)
+                pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+            }.getOrDefault(true)
+        }
+    }
 
     fun setDefaultRoute(routeId: String) {
         val clean = routeId.trim()

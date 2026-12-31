@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -32,6 +33,17 @@ import (
 // ProtectFunc calls Android VpnService.protect(fd) BEFORE socket connect/bind.
 type ProtectFunc func(fd int) bool
 
+type androidTunnelHandle interface {
+	HandshakeStatus() (lastHandshakeSec int64, txBytes uint64, rxBytes uint64, err error)
+	UpdatePeer(p awg.PeerConfig) error
+	Close() error
+}
+
+type androidUDPBind interface {
+	conn.Bind
+	Rebind() error
+}
+
 // Engine is the single stateful Go core instance embedded inside the Android app process.
 // It owns enrollment, control-plane RPCs (strictly via entry node + protected sockets),
 // route editing/checking, and the single active AmneziaWG tunnel over the Android TUN fd.
@@ -46,22 +58,28 @@ type Engine struct {
 	ccEp string
 
 	// Active tunnel state (at most one active route on Android)
-	tun          *awg.Tunnel
-	udpBind      *awg.MarkedUDPBind
-	tunCancel    context.CancelFunc
-	tunDone      chan struct{}
-	tunState     string // off | connecting | connected | retrying | auth_required | error
-	tunRouteID   string
-	tunRouteName string
-	tunRevision  uint64
-	tunEntryEP   string
-	tunAddr      string
-	tunDNS       string
-	tunExitID    string
-	tunValidTo   time.Time
-	tunLastErr   string
-	tunErrReason string
-	tunObserved  time.Time
+	tun                 androidTunnelHandle
+	udpBind             androidUDPBind
+	tunHoldFD           int
+	hasTunHoldFD        bool
+	tunWakeCh           chan struct{}
+	tunNeedsReestablish bool
+	tunTerminal         bool
+	tunEntryNodeID      string
+	tunCancel           context.CancelFunc
+	tunDone             chan struct{}
+	tunState            string // off | connecting | connected | retrying | auth_required | error
+	tunRouteID          string
+	tunRouteName        string
+	tunRevision         uint64
+	tunEntryEP          string
+	tunAddr             string
+	tunDNS              string
+	tunExitID           string
+	tunValidTo          time.Time
+	tunLastErr          string
+	tunErrReason        string
+	tunObserved         time.Time
 
 	ctrlState    string // unknown | connected | degraded | unreachable | revoked
 	ctrlLastErr  string
@@ -76,6 +94,19 @@ type Engine struct {
 	// Strictly device-local UDP entry IP & entry-node reachability observations (never synced to server)
 	entryIPStatus        map[string]androidEntryIPRecord
 	entryNodeUnreachable map[string]time.Time
+
+	// Sanitized operational tunnel log ring buffer (persisted to configDir/tunnel.log)
+	logMu      sync.Mutex
+	recentLogs []string
+	logsLoaded bool
+
+	// Optional unit-test hooks (nil in production)
+	nowFn            func() time.Time
+	watchdogInterval time.Duration
+	rebindCooldown   time.Duration
+	handshakeTimeout time.Duration
+	tunnelStarter    func(cfg awg.DeviceConfig, fd int) (androidTunnelHandle, error)
+	udpBindFactory   func(fn ProtectFunc) androidUDPBind
 }
 
 type androidEntryIPRecord struct {
@@ -270,6 +301,7 @@ type StateSnapshot struct {
 	Users              []UserDTO              `json:"users"`
 	Grants             []GrantDTO             `json:"grants"`
 	PendingEnrollments []PendingEnrollmentDTO `json:"pending_enrollments"`
+	RecentLogs         []string               `json:"recent_logs,omitempty"`
 }
 
 type PreparedTunnelDTO struct {
@@ -491,6 +523,7 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 	if configDir == "" {
 		configDir = e.getConfigDir()
 	}
+	e.PokeWatchdog()
 	snap := &StateSnapshot{
 		Nodes:              []NodeDTO{},
 		Routes:             []RouteDTO{},
@@ -499,6 +532,7 @@ func (e *Engine) GetState(configDir string) (*StateSnapshot, error) {
 		Users:              []UserDTO{},
 		Grants:             []GrantDTO{},
 		PendingEnrollments: []PendingEnrollmentDTO{},
+		RecentLogs:         e.loadRecentLogs(configDir),
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "ca.key")); err == nil {
 		snap.HasLocalCA = true
@@ -899,6 +933,7 @@ func (e *Engine) GetCachedState(configDir string) (*StateSnapshot, error) {
 		Users:              []UserDTO{},
 		Grants:             []GrantDTO{},
 		PendingEnrollments: []PendingEnrollmentDTO{},
+		RecentLogs:         e.loadRecentLogs(configDir),
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "ca.key")); err == nil {
 		snap.HasLocalCA = true
@@ -932,6 +967,7 @@ func (e *Engine) GetCachedState(configDir string) (*StateSnapshot, error) {
 		cached.Endpoint = prof.Endpoint
 		cached.AllowedEntries = e.getAllowedEntries(configDir, prof)
 		cached.Tunnel = snap.Tunnel
+		cached.RecentLogs = snap.RecentLogs
 		return cached, nil
 	}
 
@@ -1086,39 +1122,164 @@ func (e *Engine) PrepareTunnel(configDir, routeID string, revision uint64) (*Pre
 	}, nil
 }
 
-// TunnelTrafficDTO reports live cumulative AmneziaWG tunnel payload byte counters (RX = download, TX = upload).
+// TunnelTrafficDTO reports live cumulative AmneziaWG tunnel payload byte counters (RX = download, TX = upload)
+// together with autonomous supervisor state flags for WireTireVpnService.
 type TunnelTrafficDTO struct {
-	Active  bool   `json:"active"`
-	RxBytes uint64 `json:"rx_bytes"`
-	TxBytes uint64 `json:"tx_bytes"`
+	Active           bool   `json:"active"`
+	State            string `json:"state,omitempty"`
+	RxBytes          uint64 `json:"rx_bytes"`
+	TxBytes          uint64 `json:"tx_bytes"`
+	NeedsReestablish bool   `json:"needs_reestablish,omitempty"`
+	TerminalError    bool   `json:"terminal_error,omitempty"`
+	LastError        string `json:"last_error,omitempty"`
+	LastErrorCode    string `json:"last_error_code,omitempty"`
 }
 
 func (e *Engine) TunnelStats() TunnelTrafficDTO {
 	e.mu.Lock()
 	curTun := e.tun
 	st := e.tunState
+	needsReest := e.tunNeedsReestablish
+	termErr := e.tunTerminal
+	lastErr := e.tunLastErr
+	lastCode := e.tunErrReason
 	e.mu.Unlock()
+
+	dto := TunnelTrafficDTO{
+		State:            st,
+		NeedsReestablish: needsReest,
+		TerminalError:    termErr,
+		LastError:        lastErr,
+		LastErrorCode:    lastCode,
+	}
 	if curTun == nil || st != "connected" {
-		return TunnelTrafficDTO{Active: false}
+		dto.Active = st == "retrying" && !termErr && !needsReest
+		return dto
 	}
 	_, txBytes, rxBytes, err := curTun.HandshakeStatus()
-	if err != nil {
-		return TunnelTrafficDTO{Active: true}
+	dto.Active = true
+	if err == nil {
+		dto.RxBytes = rxBytes
+		dto.TxBytes = txBytes
 	}
-	return TunnelTrafficDTO{
-		Active:  true,
-		RxBytes: rxBytes,
-		TxBytes: txBytes,
+	return dto
+}
+
+func (e *Engine) now() time.Time {
+	e.mu.Lock()
+	fn := e.nowFn
+	e.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+func (e *Engine) createUDPBind(pfn ProtectFunc) androidUDPBind {
+	e.mu.Lock()
+	factory := e.udpBindFactory
+	e.mu.Unlock()
+	if factory != nil {
+		return factory(pfn)
+	}
+	if b := newProtectedUDPBind(pfn); b != nil {
+		return b
+	}
+	return nil
+}
+
+func (e *Engine) startAWGTunnel(cfg awg.DeviceConfig, fd int) (androidTunnelHandle, error) {
+	e.mu.Lock()
+	starter := e.tunnelStarter
+	e.mu.Unlock()
+	if starter != nil {
+		return starter(cfg, fd)
+	}
+	t, err := startAndroidAWGTunnel(cfg, fd)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (e *Engine) closeHeldTunFDLocked() {
+	if e.hasTunHoldFD {
+		fd := e.tunHoldFD
+		e.tunHoldFD = -1
+		e.hasTunHoldFD = false
+		closeAndroidTunFD(fd)
 	}
 }
 
+const (
+	maxRecentTunnelLogs = 80
+	maxTunnelLogBytes   = 128 * 1024
+)
+
+func (e *Engine) logEvent(level, format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	ts := e.now().UTC().Format("2006-01-02T15:04:05Z")
+	line := fmt.Sprintf("%s [%s] %s", ts, level, msg)
+	platformLog(level, msg)
+
+	cfgDir := e.getConfigDir()
+	e.logMu.Lock()
+	defer e.logMu.Unlock()
+	e.recentLogs = append(e.recentLogs, line)
+	if len(e.recentLogs) > maxRecentTunnelLogs {
+		e.recentLogs = append([]string(nil), e.recentLogs[len(e.recentLogs)-maxRecentTunnelLogs:]...)
+	}
+	if cfgDir != "" {
+		logPath := filepath.Join(cfgDir, "tunnel.log")
+		if fi, err := os.Stat(logPath); err == nil && fi.Size() > maxTunnelLogBytes {
+			_ = os.Rename(logPath, logPath+".1")
+		}
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, _ = f.WriteString(line + "\n")
+			_ = f.Close()
+		}
+	}
+}
+
+func (e *Engine) loadRecentLogs(configDir string) []string {
+	if configDir == "" {
+		configDir = e.getConfigDir()
+	}
+	e.logMu.Lock()
+	defer e.logMu.Unlock()
+	if !e.logsLoaded && configDir != "" {
+		e.logsLoaded = true
+		if raw, err := os.ReadFile(filepath.Join(configDir, "tunnel.log")); err == nil && len(raw) > 0 {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			var diskLines []string
+			for _, l := range lines {
+				if l = strings.TrimSpace(l); l != "" {
+					diskLines = append(diskLines, l)
+				}
+			}
+			merged := append(diskLines, e.recentLogs...)
+			if len(merged) > maxRecentTunnelLogs {
+				merged = merged[len(merged)-maxRecentTunnelLogs:]
+			}
+			e.recentLogs = merged
+		}
+	}
+	return append([]string(nil), e.recentLogs...)
+}
+
 // StartTunnel attaches real AmneziaWG to a duplicated copy of Android's VpnService TUN fd
-// using a VpnService.protect()-backed UDP socket, verifies real DNS over the tunnel,
+// using a VpnService.protect()-backed UDP socket, verifies end-to-end AWG handshake,
 // and starts the autonomous lease & liveness watchdog.
 func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD int) (*TunnelDTO, error) {
 	if configDir == "" {
 		configDir = e.getConfigDir()
 	}
+	e.mu.Lock()
+	if e.configDir == "" && configDir != "" {
+		e.configDir = configDir
+	}
+	e.mu.Unlock()
+
 	e.StopTunnel("reconnecting")
 
 	e.mu.Lock()
@@ -1128,10 +1289,12 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 	routeName := e.tunRouteName
 	exitID := e.tunExitID
 	pfn := e.protectFn
+	hsWaitOverride := e.handshakeTimeout
 	e.mu.Unlock()
 
 	if profResp == nil || profResp.GetRouteId() != routeID || (revision != 0 && profResp.GetRevision() != revision) {
 		if _, err := e.PrepareTunnel(configDir, routeID, revision); err != nil {
+			e.logEvent("ERROR", "route=%s prepare before start failed: %v", routeID, err)
 			return nil, err
 		}
 		e.mu.Lock()
@@ -1153,11 +1316,18 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 		return nil, err
 	}
 	exitPubKey := tunCfg.Peers[0].PublicKey
-	udpBind := newProtectedUDPBind(pfn)
+	udpBind := e.createUDPBind(pfn)
 	tunCfg.CustomBind = udpBind
 
-	awgTun, err := startAndroidAWGTunnel(tunCfg, tunFD)
+	holdFD, err := dupAndroidTunFD(tunFD)
 	if err != nil {
+		return nil, fmt.Errorf("retain Android TUN fd: %w", err)
+	}
+
+	awgTun, err := e.startAWGTunnel(tunCfg, holdFD)
+	if err != nil {
+		closeAndroidTunFD(holdFD)
+		e.logEvent("ERROR", "route=%s start AWG tunnel failed: %v", routeID, err)
 		return nil, fmt.Errorf("start Android AWG tunnel: %w", err)
 	}
 
@@ -1180,6 +1350,9 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 		if len(candidates) > 1 && candIdx+1 < len(candidates) {
 			waitDur = 2800 * time.Millisecond
 		}
+		if hsWaitOverride > 0 {
+			waitDur = hsWaitOverride
+		}
 		hsDeadline := time.Now().Add(waitDur)
 		for time.Now().Before(hsDeadline) {
 			hsSec, _, _, herr := awgTun.HandshakeStatus()
@@ -1187,7 +1360,7 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 				hsOK = true
 				break
 			}
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}
 		if hsOK {
 			e.recordAndroidEntryCandidateResult(entryNodeID, candEP, true)
@@ -1195,12 +1368,17 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 			break
 		}
 		e.recordAndroidEntryCandidateResult(entryNodeID, candEP, false)
+		e.logEvent("WARN", "route=%s handshake attempt timed out on candidate %s", routeID, candEP)
 	}
 	if !hsOK {
 		e.recordAndroidEntryNodeAllFailed(entryNodeID)
 		_ = awgTun.Close()
+		closeAndroidTunFD(holdFD)
+		now := e.now().UTC()
 		e.mu.Lock()
 		e.tunState = "error"
+		e.tunTerminal = true
+		e.tunNeedsReestablish = false
 		e.tunRouteID = routeID
 		e.tunRouteName = routeName
 		e.tunRevision = profResp.GetRevision()
@@ -1208,19 +1386,28 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 		e.tunExitID = exitID
 		e.tunLastErr = fmt.Sprintf("AmneziaWG handshake with exit %s via %s timed out", exitID, activeEntryEP)
 		e.tunErrReason = string(model.ReasonExitUnreachable)
-		e.tunObserved = time.Now().UTC()
+		e.tunObserved = now
 		dto := e.tunnelDTOLocked()
 		e.mu.Unlock()
+		e.logEvent("ERROR", "route=%s rev=%d connect failed: %s", routeID, profResp.GetRevision(), dto.LastError)
 		return &dto, errors.New(dto.LastError)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	wakeCh := make(chan struct{}, 1)
 	validUntil := time.Unix(0, profResp.GetValidUntilUnixNs()).UTC()
+	now := e.now().UTC()
 
 	e.mu.Lock()
 	e.tun = awgTun
 	e.udpBind = udpBind
+	e.tunHoldFD = holdFD
+	e.hasTunHoldFD = true
+	e.tunWakeCh = wakeCh
+	e.tunNeedsReestablish = false
+	e.tunTerminal = false
+	e.tunEntryNodeID = entryNodeID
 	e.tunCancel = cancel
 	e.tunDone = done
 	e.tunState = "connected"
@@ -1234,111 +1421,365 @@ func (e *Engine) StartTunnel(configDir, routeID string, revision uint64, tunFD i
 	e.tunValidTo = validUntil
 	e.tunLastErr = ""
 	e.tunErrReason = ""
-	e.tunObserved = time.Now().UTC()
+	e.tunObserved = now
 	dto := e.tunnelDTOLocked()
 	e.mu.Unlock()
 
-	go e.watchdogLoop(ctx, done, configDir, profResp.GetRouteId(), profResp.GetRevision(), privKey, profResp.GetDnsServer(), validUntil)
+	e.logEvent("INFO", "route=%s rev=%d connected via %s (tun=%s dns=%s valid_until=%s)",
+		profResp.GetRouteId(), profResp.GetRevision(), profResp.GetEntryEndpoint(),
+		profResp.GetTunnelAddress(), profResp.GetDnsServer(), validUntil.Format(time.RFC3339))
+
+	go e.watchdogLoop(ctx, done, wakeCh, configDir, profResp.GetRouteId(), profResp.GetRevision(), privKey, exitPubKey, validUntil)
 	return &dto, nil
 }
 
-func (e *Engine) watchdogLoop(ctx context.Context, done chan struct{}, configDir, routeID string, rev uint64, privKey awg.Key, dnsServer string, validUntil time.Time) {
+func (e *Engine) fetchRenewalProfile(ctx context.Context, configDir, routeID string, rev uint64, privKey awg.Key) (*pb.GetPreparedProfileResponse, error) {
+	cc, _, err := e.dialControl(configDir)
+	if err != nil {
+		return nil, err
+	}
+	rCtx, rCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer rCancel()
+	return pb.NewConnectionsServiceClient(cc).GetPreparedProfile(rCtx, &pb.GetPreparedProfileRequest{
+		RouteId:            routeID,
+		Revision:           rev,
+		SessionSlot:        "android:" + routeID,
+		ClientPublicAwgKey: privKey.PublicKey().Base64(),
+	})
+}
+
+func (e *Engine) watchdogLoop(
+	ctx context.Context,
+	done chan struct{},
+	wakeCh <-chan struct{},
+	configDir, routeID string,
+	rev uint64,
+	privKey awg.Key,
+	exitPubKey awg.Key,
+	validUntil time.Time,
+) {
 	defer close(done)
-	ticker := time.NewTicker(4 * time.Second)
+
+	e.mu.Lock()
+	interval := e.watchdogInterval
+	cooldown := e.rebindCooldown
+	e.mu.Unlock()
+	if interval <= 0 {
+		interval = 4 * time.Second
+	}
+	if cooldown <= 0 {
+		cooldown = 16 * time.Second
+	}
+
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	leaseDur := time.Until(validUntil)
+	prevWall := e.now().UTC()
+	leaseDur := validUntil.Sub(prevWall)
 	if leaseDur <= 0 {
 		leaseDur = time.Hour
 	}
 
+	var (
+		lastRxBytes        uint64
+		lastTxAtRxProgress uint64
+		lastRxProgressAt   = prevWall
+		lastRebindAt       time.Time
+		lastRenewWarnAt    time.Time
+		candCursor         int
+	)
+
 	for {
+		var poked bool
 		select {
 		case <-ctx.Done():
 			return
+		case <-wakeCh:
+			poked = true
 		case <-ticker.C:
-			now := time.Now().UTC()
-			if !validUntil.IsZero() && !validUntil.After(now) {
-				e.stopTunnelInternal("error", string(model.ReasonGrantExpired), "access lease expired; tunnel closed")
+		}
+
+		now := e.now().UTC()
+		wallJump := now.Sub(prevWall)
+		prevWall = now
+		wokeFromSleep := wallJump > max(20*time.Second, 5*interval)
+		if wokeFromSleep {
+			e.logEvent("INFO", "route=%s device wake from sleep detected (jump=%s); refreshing control channel", routeID, wallJump.Round(time.Second))
+			e.resetConn()
+		}
+
+		// 1. Strict local lease deadline enforcement + autonomous recovery after Doze / offline periods.
+		// Never forward packets past validUntil without fresh Control Plane authorization, AND never
+		// leave Android's VpnService TUN open as a permanently dead blackhole after waking up.
+		if !validUntil.IsZero() && !validUntil.After(now) {
+			e.mu.Lock()
+			expiredTun := e.tun
+			e.tun = nil
+			e.udpBind = nil
+			e.tunState = "retrying"
+			e.tunErrReason = string(model.ReasonGrantExpired)
+			e.tunLastErr = "Продление сессии VPN…"
+			e.tunObserved = now
+			curAddr := e.tunAddr
+			curDNS := e.tunDNS
+			rName := e.tunRouteName
+			exID := e.tunExitID
+			entryNodeID := e.tunEntryNodeID
+			pfn := e.protectFn
+			holdFD := e.tunHoldFD
+			hasHoldFD := e.hasTunHoldFD
+			e.mu.Unlock()
+
+			if expiredTun != nil {
+				_ = expiredTun.Close()
+				e.logEvent("WARN", "route=%s rev=%d lease expired while sleeping/offline; paused AWG and requesting renewal", routeID, rev)
+			}
+
+			renewed, rerr := e.fetchRenewalProfile(ctx, configDir, routeID, rev, privKey)
+			if rerr != nil {
+				e.recordControlErr(rerr)
+				if isAuthOrRevokeRejection(rerr) {
+					deleteCachedPreparedProfile(configDir, routeID)
+					code := string(model.ReasonGrantExpired)
+					st := "error"
+					if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
+						code = string(model.ReasonDeviceRevoked)
+						st = "auth_required"
+					}
+					e.logEvent("ERROR", "route=%s rev=%d lease renewal rejected permanently (%s): %v", routeID, rev, code, rerr)
+					e.stopTunnelTerminal(st, code, rerr.Error())
+					return
+				}
+				if lastRenewWarnAt.IsZero() || now.Sub(lastRenewWarnAt) >= 30*time.Second {
+					lastRenewWarnAt = now
+					e.logEvent("WARN", "route=%s waiting for network to renew expired lease: %v", routeID, rerr)
+				}
+				continue
+			}
+
+			if renewed.GetValidUntilUnixNs() <= 0 {
+				continue
+			}
+			newVU := time.Unix(0, renewed.GetValidUntilUnixNs()).UTC()
+			if !newVU.After(now) {
+				continue
+			}
+
+			candidates := e.orderedEntryCandidates(entryNodeID, renewed.GetEntryEndpoint())
+			if len(candidates) > 0 {
+				renewed.EntryEndpoint = candidates[0]
+			}
+			_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), rName, exID, renewed)
+
+			// If TUN IP or DNS changed while offline (or held FD missing), delegate full Builder.establish() to Kotlin VpnService.
+			if !hasHoldFD || renewed.GetTunnelAddress() != curAddr || renewed.GetDnsServer() != curDNS {
+				e.logEvent("INFO", "route=%s lease renewed with new TUN parameters (%s -> %s); requesting VpnService re-establish",
+					routeID, curAddr, renewed.GetTunnelAddress())
+				e.mu.Lock()
+				e.preparedProf = renewed
+				e.preparedKey = privKey
+				e.tunNeedsReestablish = true
+				e.tunObserved = now
+				e.mu.Unlock()
 				return
 			}
-			// Proactive renewal when < 50% lease remaining (or periodic revocation check)
-			renewWin := leaseDur / 2
-			if renewWin > 5*time.Minute {
-				renewWin = 5 * time.Minute
+
+			tunCfg, berr := buildAWGConfig(routeID, privKey, renewed)
+			if berr != nil {
+				e.logEvent("ERROR", "route=%s build AWG config after lease renewal failed: %v", routeID, berr)
+				continue
 			}
-			if !validUntil.IsZero() && validUntil.Sub(now) < renewWin {
-				if cc, _, err := e.dialControl(configDir); err == nil {
-					rCtx, rCancel := context.WithTimeout(ctx, 4*time.Second)
-					renewed, rerr := pb.NewConnectionsServiceClient(cc).GetPreparedProfile(rCtx, &pb.GetPreparedProfileRequest{
-						RouteId:            routeID,
-						Revision:           rev,
-						SessionSlot:        "android:" + routeID,
-						ClientPublicAwgKey: privKey.PublicKey().Base64(),
-					})
-					rCancel()
-					if rerr == nil && renewed.GetValidUntilUnixNs() > 0 {
-						newVU := time.Unix(0, renewed.GetValidUntilUnixNs()).UTC()
-						if newVU.After(validUntil) {
-							validUntil = newVU
-							e.mu.Lock()
-							rName := e.tunRouteName
-							exID := e.tunExitID
-							e.tunValidTo = validUntil
-							e.tunObserved = now
-							e.mu.Unlock()
-							_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), rName, exID, renewed)
-						}
-					} else if rerr != nil {
-						e.recordControlErr(rerr)
-						if status.Code(rerr) == codes.Unauthenticated || status.Code(rerr) == codes.PermissionDenied {
-							deleteCachedPreparedProfile(configDir, routeID)
-							code := string(model.ReasonGrantExpired)
-							st := "error"
-							if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
-								code = string(model.ReasonDeviceRevoked)
-								st = "auth_required"
-							}
-							e.stopTunnelInternal(st, code, rerr.Error())
-							return
-						}
+			exitPubKey = tunCfg.Peers[0].PublicKey
+			newBind := e.createUDPBind(pfn)
+			tunCfg.CustomBind = newBind
+			newTun, serr := e.startAWGTunnel(tunCfg, holdFD)
+			if serr != nil {
+				e.logEvent("ERROR", "route=%s restart AWG tunnel after lease renewal failed: %v", routeID, serr)
+				continue
+			}
+
+			validUntil = newVU
+			if d := validUntil.Sub(now); d > 0 {
+				leaseDur = d
+			}
+			lastRxBytes = 0
+			lastTxAtRxProgress = 0
+			lastRxProgressAt = now
+			lastRebindAt = now
+
+			e.mu.Lock()
+			if ctx.Err() != nil {
+				e.mu.Unlock()
+				_ = newTun.Close()
+				return
+			}
+			e.tun = newTun
+			e.udpBind = newBind
+			e.tunState = "connected"
+			e.tunEntryEP = renewed.GetEntryEndpoint()
+			e.tunValidTo = validUntil
+			e.tunLastErr = ""
+			e.tunErrReason = ""
+			e.tunObserved = now
+			e.mu.Unlock()
+
+			e.logEvent("INFO", "route=%s rev=%d tunnel automatically restored after lease renewal (ep=%s valid_until=%s)",
+				routeID, rev, renewed.GetEntryEndpoint(), validUntil.Format(time.RFC3339))
+			continue
+		}
+
+		// 2. Proactive renewal when < 50% lease remaining (capped at 5m matching server renewThreshold).
+		renewWin := leaseDur / 2
+		if renewWin > 5*time.Minute {
+			renewWin = 5 * time.Minute
+		}
+		if renewWin < 2*time.Second {
+			renewWin = 2 * time.Second
+		}
+		if !validUntil.IsZero() && validUntil.Sub(now) < renewWin {
+			renewed, rerr := e.fetchRenewalProfile(ctx, configDir, routeID, rev, privKey)
+			if rerr == nil && renewed.GetValidUntilUnixNs() > 0 {
+				newVU := time.Unix(0, renewed.GetValidUntilUnixNs()).UTC()
+				if newVU.After(validUntil) {
+					validUntil = newVU
+					e.mu.Lock()
+					rName := e.tunRouteName
+					exID := e.tunExitID
+					e.tunValidTo = validUntil
+					e.tunObserved = now
+					e.mu.Unlock()
+					_ = saveCachedPreparedProfile(configDir, privKey.PublicKey().Base64(), rName, exID, renewed)
+					e.logEvent("INFO", "route=%s rev=%d lease renewed proactively until %s", routeID, rev, validUntil.Format(time.RFC3339))
+				}
+			} else if rerr != nil {
+				e.recordControlErr(rerr)
+				if isAuthOrRevokeRejection(rerr) {
+					deleteCachedPreparedProfile(configDir, routeID)
+					code := string(model.ReasonGrantExpired)
+					st := "error"
+					if strings.Contains(rerr.Error(), string(model.ReasonDeviceRevoked)) || status.Code(rerr) == codes.Unauthenticated {
+						code = string(model.ReasonDeviceRevoked)
+						st = "auth_required"
 					}
+					e.logEvent("ERROR", "route=%s rev=%d access revoked during renewal (%s): %v", routeID, rev, code, rerr)
+					e.stopTunnelTerminal(st, code, rerr.Error())
+					return
+				}
+				if lastRenewWarnAt.IsZero() || now.Sub(lastRenewWarnAt) >= 30*time.Second {
+					lastRenewWarnAt = now
+					e.logEvent("WARN", "route=%s proactive lease renewal failed (remaining=%s): %v",
+						routeID, validUntil.Sub(now).Round(time.Second), rerr)
+				}
+			}
+		}
+
+		// 3. Real AmneziaWG handshake & traffic stall recovery (UDP socket Rebind + entry-IP rotation).
+		e.mu.Lock()
+		curTun := e.tun
+		curBind := e.udpBind
+		entryNodeID := e.tunEntryNodeID
+		curEntryEP := e.tunEntryEP
+		prevState := e.tunState
+		e.mu.Unlock()
+
+		if curTun != nil {
+			hsSec, txBytes, rxBytes, herr := curTun.HandshakeStatus()
+			if rxBytes > lastRxBytes {
+				lastRxBytes = rxBytes
+				lastTxAtRxProgress = txBytes
+				lastRxProgressAt = now
+			} else if lastRxProgressAt.IsZero() {
+				lastRxBytes = rxBytes
+				lastTxAtRxProgress = txBytes
+				lastRxProgressAt = now
+			}
+
+			hsAge := 999 * time.Hour
+			if hsSec > 0 {
+				hsAge = now.Sub(time.Unix(hsSec, 0))
+				if hsAge < 0 {
+					hsAge = 0
 				}
 			}
 
-			// Check real AmneziaWG handshake liveness (standard 180s WireGuard/AWG rekey + keepalive window)
-			e.mu.Lock()
-			curTun := e.tun
-			e.mu.Unlock()
-			if curTun != nil {
-				hsSec, _, _, herr := curTun.HandshakeStatus()
-				e.mu.Lock()
-				if herr != nil || hsSec == 0 || time.Since(time.Unix(hsSec, 0)) > 180*time.Second {
-					e.tunState = "retrying"
-					e.tunLastErr = "no fresh AmneziaWG handshake from exit"
-					e.tunErrReason = string(model.ReasonExitUnreachable)
-				} else {
-					e.tunState = "connected"
-					e.tunLastErr = ""
-					e.tunErrReason = ""
+			txStalled := txBytes > lastTxAtRxProgress &&
+				rxBytes == lastRxBytes &&
+				now.Sub(lastRxProgressAt) >= cooldown &&
+				hsAge > 35*time.Second
+			hsStaleForRebind := herr != nil || hsSec == 0 || hsAge > 150*time.Second
+			wakeNeedsRebind := (wokeFromSleep || poked) && hsAge > 60*time.Second
+
+			if (txStalled || hsStaleForRebind || wakeNeedsRebind) &&
+				(lastRebindAt.IsZero() || now.Sub(lastRebindAt) >= cooldown) {
+				lastRebindAt = now
+				lastTxAtRxProgress = txBytes
+
+				candidates := e.orderedEntryCandidates(entryNodeID, curEntryEP)
+				nextEP := curEntryEP
+				if len(candidates) > 1 {
+					candCursor = (candCursor + 1) % len(candidates)
+					nextEP = candidates[candCursor]
+					if nextEP == curEntryEP {
+						candCursor = (candCursor + 1) % len(candidates)
+						nextEP = candidates[candCursor]
+					}
 				}
-				e.tunObserved = time.Now().UTC()
+				if curBind != nil {
+					if rerr := curBind.Rebind(); rerr != nil {
+						e.logEvent("WARN", "route=%s UDP socket rebind failed: %v", routeID, rerr)
+					}
+				}
+				_ = curTun.UpdatePeer(awg.PeerConfig{
+					PublicKey:           exitPubKey,
+					Endpoint:            nextEP,
+					AllowedIPs:          []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+					PersistentKeepalive: 25,
+				})
+				curEntryEP = nextEP
+				e.mu.Lock()
+				e.tunEntryEP = nextEP
 				e.mu.Unlock()
+				e.logEvent("WARN", "route=%s liveness recovery: rebound UDP socket -> %s (hs_age=%s tx_stalled=%v wake=%v)",
+					routeID, nextEP, hsAge.Round(time.Second), txStalled, wokeFromSleep)
+			}
+
+			e.mu.Lock()
+			if herr != nil || hsSec == 0 || hsAge > 180*time.Second {
+				e.tunState = "retrying"
+				e.tunLastErr = "no fresh AmneziaWG handshake from exit"
+				e.tunErrReason = string(model.ReasonExitUnreachable)
+			} else {
+				e.tunState = "connected"
+				e.tunLastErr = ""
+				e.tunErrReason = ""
+			}
+			newState := e.tunState
+			e.tunObserved = now
+			e.mu.Unlock()
+
+			if prevState == "retrying" && newState == "connected" {
+				e.recordAndroidEntryCandidateResult(entryNodeID, curEntryEP, true)
+				e.logEvent("INFO", "route=%s AmneziaWG handshake restored via %s", routeID, curEntryEP)
 			}
 		}
 	}
 }
 
-func (e *Engine) stopTunnelInternal(finalState, errCode, errMsg string) {
+func (e *Engine) stopTunnelTerminal(finalState, errCode, errMsg string) {
+	now := e.now().UTC()
 	e.mu.Lock()
 	tun := e.tun
 	e.tun = nil
 	e.udpBind = nil
 	e.tunCancel = nil
+	e.tunWakeCh = nil
+	e.closeHeldTunFDLocked()
 	e.tunState = finalState
+	e.tunTerminal = true
+	e.tunNeedsReestablish = false
 	e.tunErrReason = errCode
 	e.tunLastErr = errMsg
-	e.tunObserved = time.Now().UTC()
+	e.tunObserved = now
 	e.mu.Unlock()
 	if tun != nil {
 		_ = tun.Close()
@@ -1347,14 +1788,21 @@ func (e *Engine) stopTunnelInternal(finalState, errCode, errMsg string) {
 
 // StopTunnel cleanly stops the active AmneziaWG tunnel and watchdog.
 func (e *Engine) StopTunnel(reason string) {
+	now := e.now().UTC()
 	e.mu.Lock()
 	cancel := e.tunCancel
 	done := e.tunDone
 	tun := e.tun
+	wasActive := tun != nil || e.tunState == "connected" || e.tunState == "retrying"
+	routeID := e.tunRouteID
 	e.tun = nil
 	e.udpBind = nil
 	e.tunCancel = nil
 	e.tunDone = nil
+	e.tunWakeCh = nil
+	e.tunNeedsReestablish = false
+	e.tunTerminal = false
+	e.closeHeldTunFDLocked()
 	e.tunState = "off"
 	if reason != "" && reason != "manual" && reason != "reconnecting" {
 		e.tunLastErr = reason
@@ -1362,7 +1810,7 @@ func (e *Engine) StopTunnel(reason string) {
 		e.tunLastErr = ""
 		e.tunErrReason = ""
 	}
-	e.tunObserved = time.Now().UTC()
+	e.tunObserved = now
 	e.mu.Unlock()
 
 	if cancel != nil {
@@ -1377,21 +1825,53 @@ func (e *Engine) StopTunnel(reason string) {
 		case <-time.After(2 * time.Second):
 		}
 	}
+	if wasActive && reason != "reconnecting" {
+		e.logEvent("INFO", "route=%s tunnel stopped (reason=%s)", routeID, reason)
+	}
 }
 
-// NotifyNetworkChanged rebinds the protected AWG UDP socket and resets the protected gRPC control
-// connection when Android switches between Wi-Fi and cellular networks without changing route or revision.
+// PokeWatchdog wakes the tunnel watchdog immediately (e.g. when the device exits Android Doze
+// or turns the screen on) so an expiring/expired lease or stale handshake recovers at once
+// without rebinding an already healthy active UDP socket.
+func (e *Engine) PokeWatchdog() {
+	e.mu.Lock()
+	wakeCh := e.tunWakeCh
+	e.mu.Unlock()
+	if wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// NotifyNetworkChanged rebinds the protected AWG UDP socket, resets the protected gRPC control
+// connection, and wakes the tunnel supervisor when Android switches physical networks.
 func (e *Engine) NotifyNetworkChanged() error {
 	e.resetConn()
 	e.mu.Lock()
 	clear(e.entryIPStatus)
 	clear(e.entryNodeUnreachable)
 	bind := e.udpBind
+	wakeCh := e.tunWakeCh
+	routeID := e.tunRouteID
 	e.mu.Unlock()
+	var err error
 	if bind != nil {
-		return bind.Rebind()
+		err = bind.Rebind()
+		if err != nil {
+			e.logEvent("WARN", "route=%s network switch UDP rebind failed: %v", routeID, err)
+		} else {
+			e.logEvent("INFO", "route=%s physical network changed: rebound protected UDP socket", routeID)
+		}
 	}
-	return nil
+	if wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+	return err
 }
 
 func (e *Engine) orderedEntryCandidates(entryNodeID, primaryEntryEP string) []string {
@@ -2190,6 +2670,7 @@ func buildAWGConfig(routeID string, priv awg.Key, prof *pb.GetPreparedProfileRes
 		PrivateKey:    priv,
 		Profile:       ap,
 		LogLevel:      device.LogLevelError,
+		RejectIPv6:    true,
 		Peers: []awg.PeerConfig{
 			{
 				PublicKey:           exitPub,

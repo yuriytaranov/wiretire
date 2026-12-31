@@ -157,7 +157,8 @@ data class CoreStateSnapshot(
     val devices: List<DeviceItem> = emptyList(),
     val users: List<UserItem> = emptyList(),
     val grants: List<GrantItem> = emptyList(),
-    val pendingEnrollments: List<PendingEnrollmentItem> = emptyList()
+    val pendingEnrollments: List<PendingEnrollmentItem> = emptyList(),
+    val recentLogs: List<String> = emptyList()
 )
 
 data class PreparedTunnel(
@@ -408,7 +409,8 @@ internal fun parseStateSnapshot(o: JSONObject): CoreStateSnapshot {
         devices = devices,
         users = users,
         grants = grants,
-        pendingEnrollments = pending
+        pendingEnrollments = pending,
+        recentLogs = o.optJSONArray("recent_logs").toStringList()
     )
 }
 

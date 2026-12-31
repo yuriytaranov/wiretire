@@ -10,10 +10,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -62,6 +66,29 @@ data class VpnRuntimeState(
     val lastError: String = ""
 )
 
+internal data class UnderlyingNetCandidate<Id>(
+    val id: Id,
+    val validated: Boolean,
+    val isWifiOrEthernet: Boolean,
+    val isCellular: Boolean,
+    val linkAddrsSignature: String = ""
+)
+
+internal object UnderlyingNetworkSelector {
+    /**
+     * Ranks physical non-VPN networks for VpnService.setUnderlyingNetworks and UDP socket handover:
+     * prefers VALIDATED networks first (avoiding unvalidated captive Wi-Fi while LTE works),
+     * then Wi-Fi/Ethernet over Cellular.
+     */
+    fun <Id> rankCandidates(candidates: Collection<UnderlyingNetCandidate<Id>>): List<UnderlyingNetCandidate<Id>> {
+        return candidates.sortedWith(
+            compareByDescending<UnderlyingNetCandidate<Id>> { it.validated }
+                .thenByDescending { it.isWifiOrEthernet }
+                .thenByDescending { it.isCellular }
+        )
+    }
+}
+
 /**
  * Native Android VpnService backed by WireTire's shared Go core and AmneziaWG.
  *
@@ -71,7 +98,9 @@ data class VpnRuntimeState(
  * - [GoBridge.startTunnel] duplicates [tunPfd.fd] via unix.Dup() so Go exclusively owns its duped fd
  *   and closes it in [GoBridge.stopTunnel].
  * - Every external Go socket (control gRPC TCP + AWG UDP) calls [VpnService.protect] BEFORE
- *   connect()/bind() via [GoBridge.setSocketProtector].
+ *   connect()/bind() via [GoBridge.setSocketProtector], and [com.wiretire.android] itself is also
+ *   excluded from TUN in ALL/EXCLUDE/INCLUDE modes so its own DNS and update checks always use
+ *   the physical underlay directly.
  */
 class WireTireVpnService : VpnService() {
 
@@ -83,20 +112,161 @@ class WireTireVpnService : VpnService() {
     private val netReadySignal = Channel<Unit>(Channel.CONFLATED)
     private var networkCallbackRegistered = false
     private var pkgReceiverRegistered = false
+    private var powerReceiverRegistered = false
+
+    private val underlyingLock = Any()
+    private val underlyingCaps = LinkedHashMap<Network, NetworkCapabilities>()
+    private val underlyingAddrs = LinkedHashMap<Network, String>()
+    private var lastOrderedUnderlying: List<Network> = emptyList()
+    private var lastPrimaryNetwork: Network? = null
+    private var lastPrimaryAddrSig: String = ""
+
+    @Volatile private var lastNotifTitle: String? = null
+    @Volatile private var lastNotifText: String? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            netReadySignal.trySend(Unit)
-            if (tunPfd != null) {
-                Log.i(TAG, "Underlying network available; rebinding protected WireTire sockets")
-                scope.launch { GoBridge.notifyNetworkChanged() }
-            }
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
+            val lp = runCatching { cm?.getLinkProperties(network) }.getOrNull()
+            onPhysicalNetworkStateUpdated(network, caps, lp, removed = false)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            onPhysicalNetworkStateUpdated(network, networkCapabilities, null, removed = false)
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            onPhysicalNetworkStateUpdated(network, null, linkProperties, removed = false)
         }
 
         override fun onLost(network: Network) {
-            if (tunPfd != null) {
-                Log.i(TAG, "Underlying network lost; refreshing protected WireTire sockets")
-                scope.launch { GoBridge.notifyNetworkChanged() }
+            onPhysicalNetworkStateUpdated(network, null, null, removed = true)
+        }
+    }
+
+    private fun onPhysicalNetworkStateUpdated(
+        network: Network,
+        caps: NetworkCapabilities?,
+        lp: LinkProperties?,
+        removed: Boolean
+    ) {
+        var orderedNetworks: List<Network> = emptyList()
+        var underlyingListChanged = false
+        var shouldRebindSockets = false
+        var hasAnyNetwork = false
+
+        synchronized(underlyingLock) {
+            if (removed) {
+                underlyingCaps.remove(network)
+                underlyingAddrs.remove(network)
+            } else {
+                if (caps != null) {
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                        return
+                    }
+                    underlyingCaps[network] = caps
+                } else if (network !in underlyingCaps) {
+                    val cm = getSystemService(ConnectivityManager::class.java)
+                    val fetched = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
+                    if (fetched != null) {
+                        if (!fetched.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                            return
+                        }
+                        underlyingCaps[network] = fetched
+                    }
+                }
+                if (lp != null) {
+                    val sig = lp.linkAddresses
+                        .mapNotNull { it.address?.hostAddress }
+                        .sorted()
+                        .joinToString(",")
+                    underlyingAddrs[network] = sig
+                } else if (network !in underlyingAddrs) {
+                    underlyingAddrs[network] = ""
+                }
+            }
+
+            val candidates = underlyingCaps.entries.map { (net, nc) ->
+                val validated = nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val wifiOrEth = nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                val cell = nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                UnderlyingNetCandidate(
+                    id = net,
+                    validated = validated,
+                    isWifiOrEthernet = wifiOrEth,
+                    isCellular = cell,
+                    linkAddrsSignature = underlyingAddrs[net].orEmpty()
+                )
+            }
+            val ranked = UnderlyingNetworkSelector.rankCandidates(candidates)
+            orderedNetworks = ranked.map { it.id }
+            if (orderedNetworks != lastOrderedUnderlying) {
+                lastOrderedUnderlying = orderedNetworks
+                underlyingListChanged = true
+            }
+
+            val primary = ranked.firstOrNull()
+            hasAnyNetwork = primary != null
+            if (primary == null) {
+                lastPrimaryNetwork = null
+                lastPrimaryAddrSig = ""
+            } else {
+                val prevNet = lastPrimaryNetwork
+                val prevSig = lastPrimaryAddrSig
+                val addrChanged = prevNet == primary.id &&
+                    prevSig.isNotEmpty() &&
+                    primary.linkAddrsSignature.isNotEmpty() &&
+                    prevSig != primary.linkAddrsSignature
+                if (prevNet != primary.id || addrChanged) {
+                    lastPrimaryNetwork = primary.id
+                    lastPrimaryAddrSig = primary.linkAddrsSignature
+                    if (tunPfd != null) {
+                        shouldRebindSockets = true
+                    }
+                } else if (prevSig.isEmpty() && primary.linkAddrsSignature.isNotEmpty()) {
+                    lastPrimaryAddrSig = primary.linkAddrsSignature
+                }
+            }
+        }
+
+        if (hasAnyNetwork) {
+            netReadySignal.trySend(Unit)
+        }
+        if (tunPfd != null && underlyingListChanged) {
+            runCatching {
+                setUnderlyingNetworks(if (orderedNetworks.isEmpty()) emptyArray() else orderedNetworks.toTypedArray())
+            }
+        }
+        if (tunPfd != null && shouldRebindSockets) {
+            Log.i(TAG, "Physical underlying network changed (count=${orderedNetworks.size}); rebinding protected WireTire sockets")
+            scope.launch { GoBridge.notifyNetworkChanged() }
+        }
+    }
+
+    private fun applyCurrentUnderlyingNetworksToVpn() {
+        val nets = synchronized(underlyingLock) { lastOrderedUnderlying }
+        if (nets.isNotEmpty()) {
+            runCatching { setUnderlyingNetworks(nets.toTypedArray()) }
+        }
+    }
+
+    private val powerStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (tunPfd == null) return
+            when (action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    scope.launch { GoBridge.pokeWatchdog() }
+                }
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                    val pm = getSystemService(PowerManager::class.java)
+                    if (pm != null && !pm.isDeviceIdleMode) {
+                        Log.i(TAG, "Device exited Doze idle mode; waking WireTire tunnel supervisor")
+                        scope.launch { GoBridge.pokeWatchdog() }
+                    }
+                }
             }
         }
     }
@@ -315,7 +485,9 @@ class WireTireVpnService : VpnService() {
             val prep = GoBridge.prepareTunnel(cfgDir, routeId, revision)
             KeystoreVault.sealSecrets(this)
 
-            // 3. Configure Android VpnService.Builder with single policy list & IPv6 leak capture.
+            // 3. Configure Android VpnService.Builder with single policy list & IPv6 leak capture
+            // (Go immediately replies ICMPv6 Administratively Prohibited to captured IPv6 packets
+            // so client apps fail over to IPv4 in <1ms without hanging in TCP_SYN_SENT).
             val builder = Builder()
                 .setSession("WireTire · ${prep.routeName.ifBlank { prep.routeId }}")
                 .setMtu(prep.mtu.coerceIn(1200, 1500))
@@ -325,7 +497,6 @@ class WireTireVpnService : VpnService() {
             val tunPrefix = addrParts.getOrNull(1)?.toIntOrNull() ?: 32
             builder.addAddress(tunIp, tunPrefix)
             builder.addRoute("0.0.0.0", 0)
-            // Capture IPv6 into TUN as well so protected apps cannot leak IPv6 directly outside VPN.
             builder.addAddress("fd00:7774::2", 128)
             builder.addRoute("::", 0)
 
@@ -336,19 +507,25 @@ class WireTireVpnService : VpnService() {
                 builder.setMetered(false)
             }
 
-            // Apply AT MOST ONE list type per Builder!
+            // Apply AT MOST ONE list type per Builder, always keeping WireTire itself outside TUN
+            // so its own DNS resolution, gRPC control channel, and update checks use the physical network!
             when (validPolicy.mode) {
                 AppPolicyMode.ALL -> {
-                    // No allow/disallow list; own external sockets are protected via VpnService.protect().
+                    runCatching { builder.addDisallowedApplication(packageName) }
                 }
                 AppPolicyMode.INCLUDE -> {
                     for (pkg in validPolicy.effectivePackages) {
-                        builder.addAllowedApplication(pkg)
+                        if (pkg != packageName) {
+                            builder.addAllowedApplication(pkg)
+                        }
                     }
                 }
                 AppPolicyMode.EXCLUDE -> {
+                    runCatching { builder.addDisallowedApplication(packageName) }
                     for (pkg in validPolicy.effectivePackages) {
-                        builder.addDisallowedApplication(pkg)
+                        if (pkg != packageName) {
+                            builder.addDisallowedApplication(pkg)
+                        }
                     }
                 }
             }
@@ -364,11 +541,12 @@ class WireTireVpnService : VpnService() {
             }
             oldPfd?.close()
             tunPfd = newPfd
+            applyCurrentUnderlyingNetworksToVpn()
 
-            // 4. Start real AmneziaWG over duplicated TUN fd and verify real tunnel DNS before marking active!
+            // 4. Start real AmneziaWG over duplicated TUN fd and verify end-to-end AWG handshake before marking active!
             val tunSnap = GoBridge.startTunnel(cfgDir, prep.routeId, prep.revision, newPfd.fd)
             if (tunSnap.state != "connected") {
-                throw IllegalStateException(tunSnap.lastError.ifBlank { "Туннель не прошёл проверку DNS через выход" })
+                throw IllegalStateException(tunSnap.lastError.ifBlank { "Туннель не установил рукопожатие с выходом" })
             }
 
             val displayName = prep.routeName.ifBlank { routeNameHint.ifBlank { prep.routeId } }
@@ -514,7 +692,13 @@ class WireTireVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         if (cm != null && !networkCallbackRegistered) {
             runCatching {
-                cm.registerDefaultNetworkCallback(networkCallback)
+                // Watch ONLY physical non-VPN internet networks! registerDefaultNetworkCallback()
+                // would bind to WireTire's own VpnService network once established and miss Wi-Fi <-> LTE switches.
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                cm.registerNetworkCallback(request, networkCallback)
                 networkCallbackRegistered = true
             }
         }
@@ -531,6 +715,18 @@ class WireTireVpnService : VpnService() {
             }
             pkgReceiverRegistered = true
         }
+        if (!powerReceiverRegistered) {
+            val powerFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(powerStateReceiver, powerFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(powerStateReceiver, powerFilter)
+            }
+            powerReceiverRegistered = true
+        }
     }
 
     private fun unregisterNetworkAndPackageWatchers() {
@@ -542,6 +738,10 @@ class WireTireVpnService : VpnService() {
         if (pkgReceiverRegistered) {
             runCatching { unregisterReceiver(packageReceiver) }
             pkgReceiverRegistered = false
+        }
+        if (powerReceiverRegistered) {
+            runCatching { unregisterReceiver(powerStateReceiver) }
+            powerReceiverRegistered = false
         }
     }
 
@@ -592,7 +792,54 @@ class WireTireVpnService : VpnService() {
                 val nowMs = SystemClock.elapsedRealtime()
                 val dtMs = (nowMs - prevTimeMs).coerceAtLeast(1L)
                 val cur = runCatching { GoBridge.tunnelStats() }.getOrNull() ?: continue
+
+                if (cur.terminalError) {
+                    Log.w(TAG, "Go tunnel reported permanent auth/grant error (${cur.lastErrorCode}): ${cur.lastError}; closing VpnService TUN")
+                    AppPolicyStore(this@WireTireVpnService).setDesiredActive(false)
+                    opMutex.withLock {
+                        if (tunPfd != null) {
+                            teardownTunnelLocked(
+                                reason = cur.lastErrorCode.ifBlank { "terminal_error" },
+                                errorMessage = cur.lastError.ifBlank { "Доступ к маршруту прекращён" },
+                                stopServiceAfter = true
+                            )
+                        }
+                    }
+                    break
+                }
+
+                if (cur.needsReestablish) {
+                    val rt = _runtimeState.value
+                    if (rt.active && rt.routeId.isNotEmpty()) {
+                        Log.i(TAG, "Go tunnel requested VpnService re-establish after lease renewal; rebuilding TUN")
+                        opMutex.withLock {
+                            if (tunPfd != null && _runtimeState.value.active) {
+                                val policy = AppPolicyStore(this@WireTireVpnService).loadPolicy()
+                                connectInternalLocked(rt.routeId, rt.revision, policy, rt.routeName)
+                            }
+                        }
+                    }
+                    break
+                }
+
+                val rt = _runtimeState.value
+                if (!rt.active) continue
+                val title = notificationTitleFor(rt.routeName.ifBlank { initialRouteName })
+
+                if (cur.state == "retrying") {
+                    prevTimeMs = nowMs
+                    if (rt.lastError != cur.lastError && cur.lastError.isNotBlank()) {
+                        _runtimeState.value = rt.copy(lastError = cur.lastError)
+                    }
+                    updateNotification(title, "Восстановление связи…")
+                    continue
+                }
+
                 if (!cur.active) continue
+
+                if (rt.lastError.isNotEmpty()) {
+                    _runtimeState.value = rt.copy(lastError = "")
+                }
 
                 val rxRate = if (cur.rxBytes >= prevRx) ((cur.rxBytes - prevRx) * 1000L / dtMs) else 0L
                 val txRate = if (cur.txBytes >= prevTx) ((cur.txBytes - prevTx) * 1000L / dtMs) else 0L
@@ -600,11 +847,7 @@ class WireTireVpnService : VpnService() {
                 prevTx = cur.txBytes
                 prevTimeMs = nowMs
 
-                val rt = _runtimeState.value
-                if (rt.active) {
-                    val title = notificationTitleFor(rt.routeName.ifBlank { initialRouteName })
-                    updateNotification(title, notificationTrafficTextFor(rxRate, txRate))
-                }
+                updateNotification(title, notificationTrafficTextFor(rxRate, txRate))
             }
         }
     }
@@ -647,6 +890,8 @@ class WireTireVpnService : VpnService() {
         title: String,
         trafficText: String = notificationTrafficTextFor(0L, 0L)
     ) {
+        lastNotifTitle = title
+        lastNotifText = trafficText
         val notif = buildNotification(title, trafficText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -659,11 +904,18 @@ class WireTireVpnService : VpnService() {
         title: String,
         trafficText: String = notificationTrafficTextFor(0L, 0L)
     ) {
+        if (!shouldDispatchNotificationUpdate(lastNotifTitle, lastNotifText, title, trafficText)) {
+            return
+        }
         val nm = getSystemService(NotificationManager::class.java) ?: return
+        lastNotifTitle = title
+        lastNotifText = trafficText
         nm.notify(NOTIF_ID, buildNotification(title, trafficText))
     }
 
     private fun stopForegroundCompat() {
+        lastNotifTitle = null
+        lastNotifText = null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
@@ -671,6 +923,15 @@ class WireTireVpnService : VpnService() {
         private const val TAG = "WireTireVpnService"
         private const val CHANNEL_ID = "wiretire_vpn_channel"
         private const val NOTIF_ID = 1001
+
+        internal fun shouldDispatchNotificationUpdate(
+            prevTitle: String?,
+            prevText: String?,
+            nextTitle: String,
+            nextText: String
+        ): Boolean {
+            return prevTitle != nextTitle || prevText != nextText
+        }
 
         const val ACTION_CONNECT = "com.wiretire.android.ACTION_CONNECT"
         const val ACTION_BOOT_RESTORE = "com.wiretire.android.ACTION_BOOT_RESTORE"

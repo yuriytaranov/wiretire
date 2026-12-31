@@ -44,6 +44,11 @@ type DeviceConfig struct {
 
 	// Optional custom conn.Bind (e.g. MarkedUDPBind backed by privileged syshelper SO_MARK sockets).
 	CustomBind conn.Bind
+
+	// RejectIPv6 drops outbound IPv6 packets read from the OS TUN device and immediately replies
+	// with ICMPv6 Destination Unreachable (Administratively Prohibited) so dual-stack OSes with
+	// ::/0 anti-leak routes fail AF_INET6 connects in <1ms instead of hanging in TCP_SYN_SENT.
+	RejectIPv6 bool
 }
 
 // Tunnel wraps a running amneziawg-go Device with clean lifecycle management.
@@ -159,6 +164,9 @@ func StartTUNFromFile(cfg DeviceConfig, tunFile *os.File) (*Tunnel, error) {
 	tunDev, realName, err := createTUNFromPassedFile(tunFile, mtu)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.RejectIPv6 {
+		tunDev = wrapIPv6RejectingTUN(tunDev)
 	}
 
 	logger := device.NewLogger(cfg.LogLevel, fmt.Sprintf("(%s) ", realName))

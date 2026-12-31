@@ -95,6 +95,7 @@ data class WireTireUiActions(
     val onPostponeUpdate: (Boolean) -> Unit = {},
     val onSetUpdateSourceUrl: (String) -> Unit = {},
     val onOpenUpdateDownload: () -> Unit = {},
+    val onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     val onClearBanners: () -> Unit = {},
     val onClearToast: () -> Unit = {},
     val onShowToast: (String) -> Unit = {}
@@ -106,10 +107,11 @@ fun WireTireApp(
     onRequestConnect: (routeId: String, revision: Long) -> Unit,
     onExportAppPolicy: () -> Unit = {},
     onImportAppPolicy: () -> Unit = {},
-    onImportCaBackupFile: () -> Unit = {}
+    onImportCaBackupFile: () -> Unit = {},
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {}
 ) {
     val state by controller.ui.collectAsState()
-    val actions = remember(controller, onRequestConnect, onExportAppPolicy, onImportAppPolicy, onImportCaBackupFile) {
+    val actions = remember(controller, onRequestConnect, onExportAppPolicy, onImportAppPolicy, onImportCaBackupFile, onRequestIgnoreBatteryOptimizations) {
         WireTireUiActions(
             onSelectTab = controller::selectTab,
             onOpenOwnerScreen = controller::openOwnerScreen,
@@ -163,6 +165,7 @@ fun WireTireApp(
             onPostponeUpdate = controller::setUpdatePostponed,
             onSetUpdateSourceUrl = controller::setUpdateSourceUrl,
             onOpenUpdateDownload = controller::openUpdateDownloadInBrowser,
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
             onClearBanners = controller::clearBanners,
             onClearToast = controller::clearToast,
             onShowToast = controller::showToast
@@ -1128,6 +1131,41 @@ private fun RoutesScreen(
                             icon = Icons.Outlined.WarningAmber,
                             isError = false
                         )
+                    }
+                }
+
+                // PRIORITY 4: Android Doze / Battery optimization restriction warning
+                if (!state.batteryOptimizationIgnored) {
+                    item(key = "battery_doze_banner") {
+                        PanelContainer {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BatteryAlert,
+                                        contentDescription = null,
+                                        tint = WtWarnAmber,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Энергосбережение Android ограничивает VPN в фоне при выключенном экране.",
+                                        color = WtTextPrimary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                WireTireGhostButton(
+                                    text = "Разрешить работу в фоне",
+                                    onClick = actions.onRequestIgnoreBatteryOptimizations
+                                )
+                            }
+                        }
                     }
                 }
 

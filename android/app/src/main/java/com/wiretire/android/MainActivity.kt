@@ -1,12 +1,15 @@
 package com.wiretire.android
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -120,6 +123,33 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    private val batteryOptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        if (::controller.isInitialized) {
+            controller.refreshBatteryOptimizationState()
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun launchIgnoreBatteryOptimizationsPrompt() {
+        if (WireTireController.isBatteryOptimizationIgnored(this)) {
+            controller.refreshBatteryOptimizationState()
+            return
+        }
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName")
+        )
+        runCatching {
+            batteryOptLauncher.launch(directIntent)
+        }.onFailure {
+            runCatching {
+                batteryOptLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -156,6 +186,9 @@ class MainActivity : ComponentActivity() {
                 },
                 onImportCaBackupFile = {
                     importCaLauncher.launch(arrayOf("application/json", "application/x-pem-file", "text/plain", "*/*"))
+                },
+                onRequestIgnoreBatteryOptimizations = {
+                    launchIgnoreBatteryOptimizationsPrompt()
                 }
             )
         }

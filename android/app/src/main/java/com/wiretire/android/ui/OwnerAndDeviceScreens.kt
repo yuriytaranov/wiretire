@@ -1575,7 +1575,9 @@ internal fun DeviceProfileSheet(
     onDismiss: () -> Unit
 ) {
     val core = state.core
+    val clipboard = LocalClipboardManager.current
     var confirmReset by remember { mutableStateOf(false) }
+    var showVpnLogs by remember { mutableStateOf(false) }
     var editingEndpoint by remember { mutableStateOf(false) }
     var customEndpoint by remember(core.endpoint) { mutableStateOf(core.endpoint) }
     var editingUpdateSource by remember { mutableStateOf(false) }
@@ -1792,6 +1794,63 @@ internal fun DeviceProfileSheet(
                         editingUpdateSource = false
                     }
                 )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow(
+            "Фоновый режим",
+            if (state.batteryOptimizationIgnored) "Без ограничений" else "Ограничен (Doze)",
+            valueColor = if (state.batteryOptimizationIgnored) WtOkMint else WtWarnAmber
+        )
+        if (!state.batteryOptimizationIgnored) {
+            Spacer(Modifier.height(8.dp))
+            WireTirePrimaryButton(
+                text = "Разрешить работу VPN в фоне",
+                onClick = actions.onRequestIgnoreBatteryOptimizations
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        WireTireGhostButton(
+            text = if (showVpnLogs) "Скрыть журнал VPN (${core.recentLogs.size})" else "Журнал VPN (${core.recentLogs.size})",
+            onClick = { showVpnLogs = !showVpnLogs }
+        )
+        if (showVpnLogs) {
+            Spacer(Modifier.height(8.dp))
+            PanelContainer(inSheet = true) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (core.recentLogs.isEmpty()) {
+                        Text(
+                            text = "Событий туннеля пока нет.",
+                            color = WtTextSecondary,
+                            fontSize = 12.5.sp
+                        )
+                    } else {
+                        val logText = remember(core.recentLogs) {
+                            core.recentLogs.takeLast(40).joinToString("\n")
+                        }
+                        Text(
+                            text = logText,
+                            color = WtTextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        WireTireGhostButton(
+                            text = "Скопировать журнал",
+                            onClick = {
+                                clipboard.setText(AnnotatedString(core.recentLogs.joinToString("\n")))
+                                actions.onShowToast("Журнал VPN скопирован")
+                            }
+                        )
+                    }
+                }
             }
         }
 

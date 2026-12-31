@@ -409,4 +409,93 @@ class RouteEditorAndStateLogicTest {
             )
         )
     }
+
+    @Test
+    fun underlyingNetworkSelector_prefersValidatedOverCaptiveWifiAndWifiOverCellular() {
+        val captiveWifi = com.wiretire.android.vpn.UnderlyingNetCandidate(
+            id = "wifi-captive",
+            validated = false,
+            isWifiOrEthernet = true,
+            isCellular = false,
+            linkAddrsSignature = "192.0.2.15"
+        )
+        val validatedCell = com.wiretire.android.vpn.UnderlyingNetCandidate(
+            id = "cell-lte",
+            validated = true,
+            isWifiOrEthernet = false,
+            isCellular = true,
+            linkAddrsSignature = "198.51.100.44"
+        )
+        val rankCaptiveVsLte = com.wiretire.android.vpn.UnderlyingNetworkSelector.rankCandidates(
+            listOf(captiveWifi, validatedCell)
+        )
+        assertEquals(listOf("cell-lte", "wifi-captive"), rankCaptiveVsLte.map { it.id })
+
+        val validatedWifi = captiveWifi.copy(id = "wifi-ok", validated = true)
+        val rankValidatedWifiVsLte = com.wiretire.android.vpn.UnderlyingNetworkSelector.rankCandidates(
+            listOf(validatedCell, validatedWifi)
+        )
+        assertEquals(listOf("wifi-ok", "cell-lte"), rankValidatedWifiVsLte.map { it.id })
+    }
+
+    @Test
+    fun notificationDeduplication_suppressesUnchangedTrafficUpdates() {
+        assertTrue(
+            com.wiretire.android.vpn.WireTireVpnService.shouldDispatchNotificationUpdate(
+                prevTitle = null,
+                prevText = null,
+                nextTitle = "Работа",
+                nextText = "↓ 0 B/s   ↑ 0 B/s"
+            )
+        )
+        assertFalse(
+            com.wiretire.android.vpn.WireTireVpnService.shouldDispatchNotificationUpdate(
+                prevTitle = "Работа",
+                prevText = "↓ 0 B/s   ↑ 0 B/s",
+                nextTitle = "Работа",
+                nextText = "↓ 0 B/s   ↑ 0 B/s"
+            )
+        )
+        assertTrue(
+            com.wiretire.android.vpn.WireTireVpnService.shouldDispatchNotificationUpdate(
+                prevTitle = "Работа",
+                prevText = "↓ 0 B/s   ↑ 0 B/s",
+                nextTitle = "Работа",
+                nextText = "Восстановление связи…"
+            )
+        )
+    }
+
+    @Test
+    fun controlOffline_updatesOrPreservesRecentLogs() {
+        val initial = UiState(
+            core = CoreStateSnapshot(
+                enrolled = true,
+                networkId = "wt-prod",
+                userId = "owner",
+                role = "owner",
+                deviceId = "mobile-1",
+                controlState = "connected",
+                routes = listOf(workRoute),
+                recentLogs = listOf("12:00:00 tunnel connected")
+            )
+        )
+        val offlineWithNewLogs = CoreStateSnapshot(
+            enrolled = true,
+            networkId = "wt-prod",
+            controlState = "unreachable",
+            recentLogs = listOf("12:00:00 tunnel connected", "12:05:00 lease expired, retrying")
+        )
+        val merged1 = CoreSnapshotMerger.mergeCoreSnapshot(initial, offlineWithNewLogs)
+        assertEquals(2, merged1.core.recentLogs.size)
+
+        val offlineEmptyLogs = CoreStateSnapshot(
+            enrolled = true,
+            networkId = "wt-prod",
+            controlState = "unreachable",
+            recentLogs = emptyList()
+        )
+        val merged2 = CoreSnapshotMerger.mergeCoreSnapshot(merged1, offlineEmptyLogs)
+        assertEquals(2, merged2.core.recentLogs.size)
+    }
 }

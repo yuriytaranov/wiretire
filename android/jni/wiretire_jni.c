@@ -166,6 +166,13 @@ JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeNotify
     return consume_go_string(env, res);
 }
 
+JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativePokeWatchdog(
+    JNIEnv *env, jclass cls) {
+    (void)cls;
+    char *res = wt_poke_watchdog();
+    return consume_go_string(env, res);
+}
+
 JNIEXPORT jstring JNICALL Java_com_wiretire_android_bridge_GoBridge_nativeRouteCheck(
     JNIEnv *env, jclass cls, jstring configDir, jstring routeId, jlong revision) {
     (void)cls;
